@@ -1,0 +1,2131 @@
+<!DOCTYPE html>
+<html lang="zh-HK">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>TWH DRC 實時復康運動管理系統</title>
+  <script src="https://cdn.tailwindcss.com"></script>
+  <script src="https://cdnjs.cloudflare.com/ajax/libs/qrcodejs/1.0.0/qrcode.min.js"></script>
+  <style>
+    @import url('https://fonts.googleapis.com/css2?family=Noto+Sans+TC:wght@400;500;700;900&display=swap');
+    body { font-family: 'Noto Sans TC', sans-serif; background-color: #f1f5f9; }
+    @keyframes pulse-border {
+      0%, 100% { box-shadow: 0 0 0 0 rgba(239, 68, 68, 0.75); }
+      50% { box-shadow: 0 0 0 6px rgba(239, 68, 68, 0); }
+    }
+    .alert-pulse { animation: pulse-border 2s infinite; }
+    @media print {
+      .no-print { display: none !important; }
+      body { background: white; }
+      .print-break { page-break-after: always; }
+    }
+  </style>
+</head>
+<body class="text-slate-800">
+
+<!-- 頂部導航列 -->
+<header id="top-nav" class="bg-slate-900 text-white px-4 py-2.5 flex flex-wrap items-center justify-between gap-2 shadow-md no-print">
+  <div class="flex items-center gap-3">
+    <span class="bg-teal-500 text-slate-950 font-black px-2.5 py-0.5 rounded text-sm">TWH DRC</span>
+    <h1 class="font-bold text-base md:text-lg tracking-wide">日間復康中心實時運動看板</h1>
+    <span id="conn-badge" class="text-xs px-2 py-0.5 rounded-full bg-amber-500/20 text-amber-300 border border-amber-500/40">本機預覽模式</span>
+  </div>
+  <div class="flex flex-wrap items-center gap-1.5 text-xs md:text-sm">
+    <button onclick="switchView('tv')" id="nav-tv" class="px-3 py-1.5 rounded bg-slate-700 hover:bg-teal-600 transition font-medium">📺 大電視看板</button>
+    <button onclick="switchView('admin')" id="nav-admin" class="px-3 py-1.5 rounded bg-slate-700 hover:bg-teal-600 transition font-medium">🩺 治療師主控</button>
+    <button onclick="switchView('assistant')" id="nav-assistant" class="px-3 py-1.5 rounded bg-slate-700 hover:bg-teal-600 transition font-medium">📋 助理簡化頁</button>
+    <button onclick="switchView('qrprint')" id="nav-qrprint" class="px-3 py-1.5 rounded bg-slate-700 hover:bg-teal-600 transition font-medium">🖨️ 雙色QR列印</button>
+  </div>
+</header>
+
+<!-- 主容器 -->
+<main id="app-root" class="p-3 md:p-4 max-w-[1680px] mx-auto"></main>
+
+<!-- 彈窗容器 -->
+<div id="modal-backdrop" class="fixed inset-0 bg-slate-900/60 backdrop-blur-sm hidden items-center justify-center z-50 p-4 no-print">
+  <div id="modal-box" class="bg-white rounded-xl shadow-2xl max-w-2xl w-full max-h-[90vh] overflow-y-auto p-5"></div>
+</div>
+
+<script type="module">
+  // =========================================================================
+  // 1. FIREBASE 設定區 (填入你的 Firebase Web App 設定即啟用雲端同步)
+  // =========================================================================
+  import { initializeApp } from "https://www.gstatic.com/firebasejs/10.12.2/firebase-app.js";
+  import { getDatabase, ref, set, update, onValue, serverTimestamp } from "https://www.gstatic.com/firebasejs/10.12.2/firebase-database.js";
+  import { getAuth, signInAnonymously, onAuthStateChanged } from "https://www.gstatic.com/firebasejs/10.12.2/firebase-auth.js";
+
+  const firebaseConfig = {
+  apiKey: "AIzaSyDA4TjAVPwAuDd_b-KdY5VkbChPYLcV6_c",
+  authDomain: "twh-drc-board.firebaseapp.com",
+  databaseURL: "https://twh-drc-board-default-rtdb.asia-southeast1.firebasedatabase.app",
+  projectId: "twh-drc-board",
+  storageBucket: "twh-drc-board.firebasestorage.app",
+  messagingSenderId: "379940569006",
+  appId: "1:379940569006:web:5ed11470c89b18aef8d23f"
+};
+
+  let db = null;
+  let useFirebase = false;
+  let hasInitialSync = false; // 防覆蓋連線鎖：收到雲端首次資料前嚴禁寫入
+
+  if (firebaseConfig.apiKey && firebaseConfig.apiKey !== "YOUR_API_KEY") {
+    try {
+      const app = initializeApp(firebaseConfig);
+      db = getDatabase(app);
+      const auth = getAuth(app);
+      signInAnonymously(auth).catch(err => console.error("Auth Error:", err));
+      onAuthStateChanged(auth, (user) => {
+        if (user) {
+          useFirebase = true;
+          updateConnBadge(true);
+          subscribeFirebase();
+        }
+      });
+    } catch (e) {
+      console.warn("Firebase init fallback to local mode:", e);
+    }
+  }
+
+  function updateConnBadge(online) {
+    const el = document.getElementById("conn-badge");
+    if (!el) return;
+    if (online) {
+      el.className = "text-xs px-2 py-0.5 rounded-full bg-emerald-500/20 text-emerald-300 border border-emerald-500/40";
+      el.textContent = "🟢 Firebase 實時同步 (防覆蓋保護中)";
+    } else {
+      el.className = "text-xs px-2 py-0.5 rounded-full bg-amber-500/20 text-amber-300 border border-amber-500/40";
+      el.textContent = "🟡 本機離線模式";
+    }
+  }
+
+  // =========================================================================
+  // 2. 運動分類庫 (整合 89 項不重複運動 + 自動跌倒教學)
+  // =========================================================================
+  const DEFAULT_EXERCISE_CATEGORIES = {
+    "系統自動指派": ["預防跌倒教學 (Fall Prevention Education)"],
+    "心肺及踏車類": [
+      "Nustep", "MOTO", "MOTO REACH", "moto8塊倒數(慢速)", "小單車", "藍單車",
+      "吊慢跑步", "吊跑步橫行", "跑步機", "跑步機吊行", "跑步機1.8MPH",
+      "中跑步", "上斜跑步", "踏板", "踩腳蹬"
+    ],
+    "下肢肌力及功能": [
+      "Leg Press", "OB腳", "OB/Legpress右腳", "OB 腳足踏", "OB腳擺重", "Sling 腳",
+      "沙包", "沙包 2磅", "沙包3磅", "企沙包", "拱橋", "拱橋難", "波波拱橋",
+      "平衡墊+拱橋", "床上推波/拱橋", "坐企", "起床訓練", "吊弓字蹲", "弓字蹲",
+      "練腳尖", "膝象筋練左膝控制", "/Bar後踢", "右腳站左腳床上向前遞", "右膀"
+    ],
+    "上肢肌力及功能": [
+      "OB手", "OB手外旋", "OB手背拉", "OB手Y字", "Sling 手", "推手", "坐推手",
+      "推波", "推波左", "牆上推波", "推山", "推仔", "船仔", "拉繩", "舉棍",
+      "膊頭外旋", "手腕機", "手腹機", "GAITER 手腹台", "MINIPRESS",
+      "MINIPRESS/OB腳", "軟墊flexibar", "魔術貼滾輪", "積木", "CLIPS",
+      "開關訓練", "軟墊捉豆袋", "踩豆袋"
+    ],
+    "平衡、協調與感覺": [
+      "練平衡", "藍平衡", "圓平衡", "藍軟墊", "藍軟墊+前後腳", "軟墊前後腳",
+      "吊企圓墊", "平衡跨欄", "平衡墊+跨欄", "彈床", "吊彈床", "腳踩波",
+      "腳控球", "試拍子踏步", "踩數字", "Buzz the Wire", "buzz the wire + 1磅",
+      "SWITCH", "腳跟器(鐵)", "黑色膠腳跟器"
+    ],
+    "核心、企枱及伸展": [
+      "核心訓練", "Gym波轉腰", "企枱", "企枱斜板", "企台+SPLINT",
+      "企斜板+轉腰", "企台拉筋+推手", "斜板拉筋", "拉筋", "治療師拉筋",
+      "治療師手法", "站拉四頭"
+    ],
+    "步行訓練": ["治療師行", "行山杖", "爬山"],
+    "物理治療儀器": ["震震", "熱", "IFT 雙膝", "shock wave", "stiwell", "stiwell 手腕向上", "STIWELL 伸手指"]
+  };
+
+  // =========================================================================
+  // 3. 端對端零知識密碼加密引擎 (Web Crypto API: PBKDF2 + AES-256-GCM)
+  // =========================================================================
+  const USB_MAP_STORAGE_KEY = "TWH_DRC_LOCAL_NAME_MAP_V1";
+  const SESSION_PWD_KEY = "TWH_DRC_SESSION_MASTER_PWD";
+  let localNameMap = JSON.parse(localStorage.getItem(USB_MAP_STORAGE_KEY) || "{}");
+
+  function maskPatientName(fullName) {
+    if (!fullName) return "未命名";
+    const clean = fullName.trim();
+    if (/^[A-Za-z\s\.]+$/.test(clean)) {
+      const parts = clean.split(/\s+/);
+      if (parts.length === 1) return parts[0].slice(0, 2) + "***";
+      return parts[0] + " " + parts.slice(1).map(p => p[0] + ".").join(" ");
+    }
+    if (clean.length === 2) return clean[0] + "X";
+    if (clean.length >= 3) return clean[0] + "X".repeat(clean.length - 2) + clean[clean.length - 1];
+    return clean[0] + "X";
+  }
+
+  function getDisplayName(patient, forceMask = false) {
+    if (!patient) return "";
+    if (forceMask) return patient.maskedName || maskPatientName(patient.id);
+    const isUnlocked = Boolean(sessionStorage.getItem(SESSION_PWD_KEY));
+    if (isUnlocked && localNameMap[patient.id]) return localNameMap[patient.id];
+    if (!state?.encryptedNameVault?.ciphertext && localNameMap[patient.id]) {
+      return localNameMap[patient.id];
+    }
+    return patient.maskedName || patient.id;
+  }
+
+  async function deriveCryptoKey(password, saltUint8) {
+    const keyMaterial = await window.crypto.subtle.importKey(
+      "raw",
+      new TextEncoder().encode(password),
+      { name: "PBKDF2" },
+      false,
+      ["deriveKey"]
+    );
+    return window.crypto.subtle.deriveKey(
+      { name: "PBKDF2", salt: saltUint8, iterations: 100000, hash: "SHA-256" },
+      keyMaterial,
+      { name: "AES-GCM", length: 256 },
+      false,
+      ["encrypt", "decrypt"]
+    );
+  }
+
+  function bufToBase64(buf) {
+    const bytes = new Uint8Array(buf);
+    let binary = "";
+    for (let i = 0; i < bytes.byteLength; i++) binary += String.fromCharCode(bytes[i]);
+    return btoa(binary);
+  }
+
+  function base64ToBuf(b64) {
+    const binary = atob(b64);
+    const bytes = new Uint8Array(binary.length);
+    for (let i = 0; i < binary.length; i++) bytes[i] = binary.charCodeAt(i);
+    return bytes;
+  }
+
+  async function encryptNameMapWithPassword(mapObj, password) {
+    const salt = window.crypto.getRandomValues(new Uint8Array(16));
+    const iv = window.crypto.getRandomValues(new Uint8Array(12));
+    const key = await deriveCryptoKey(password, salt);
+    const cipherBuf = await window.crypto.subtle.encrypt(
+      { name: "AES-GCM", iv },
+      key,
+      new TextEncoder().encode(JSON.stringify(mapObj))
+    );
+    return {
+      salt: bufToBase64(salt),
+      iv: bufToBase64(iv),
+      ciphertext: bufToBase64(cipherBuf),
+      updatedAt: Date.now()
+    };
+  }
+
+  async function decryptNameMapWithPassword(vaultObj, password) {
+    if (!vaultObj || !vaultObj.ciphertext) return null;
+    const key = await deriveCryptoKey(password, base64ToBuf(vaultObj.salt));
+    const plainBuf = await window.crypto.subtle.decrypt(
+      { name: "AES-GCM", iv: base64ToBuf(vaultObj.iv) },
+      key,
+      base64ToBuf(vaultObj.ciphertext)
+    );
+    return JSON.parse(new TextDecoder().decode(plainBuf));
+  }
+
+  window.unlockOrInitVault = async () => {
+    const pwdInput = document.getElementById("vault-pwd-input");
+    const pwd = (pwdInput?.value || "").trim();
+    if (pwd.length < 6) return alert("請輸入至少 6 位數的部門主控密碼！");
+
+    try {
+      if (state.encryptedNameVault && state.encryptedNameVault.ciphertext) {
+        const decryptedMap = await decryptNameMapWithPassword(state.encryptedNameVault, pwd);
+        localNameMap = { ...decryptedMap };
+        localStorage.setItem(USB_MAP_STORAGE_KEY, JSON.stringify(localNameMap));
+        sessionStorage.setItem(SESSION_PWD_KEY, pwd);
+        alert(`🔓 解密成功！已同步還原 ${Object.keys(localNameMap).length} 位病人全名。`);
+      } else {
+        sessionStorage.setItem(SESSION_PWD_KEY, pwd);
+        state.encryptedNameVault = await encryptNameMapWithPassword(localNameMap, pwd);
+        saveState({ encryptedNameVault: state.encryptedNameVault });
+        alert("🔐 已設定部門主控密碼，全名對照表已透過 AES-256 加密並同步至雲端！");
+      }
+      render();
+    } catch (err) {
+      console.error(err);
+      alert("❌ 密碼錯誤，無法解密雲端全名資料！");
+    }
+  };
+
+  window.lockVault = () => {
+    sessionStorage.removeItem(SESSION_PWD_KEY);
+    localStorage.removeItem(USB_MAP_STORAGE_KEY);
+    localNameMap = {};
+    render();
+    alert("🔒 已清除本機全名快取並上鎖。");
+  };
+
+  async function autoSyncEncryptedVault() {
+    const activePwd = sessionStorage.getItem(SESSION_PWD_KEY);
+    if (!activePwd) return;
+    try {
+      state.encryptedNameVault = await encryptNameMapWithPassword(localNameMap, activePwd);
+    } catch (e) {
+      console.error("Vault re-encrypt error:", e);
+    }
+  }
+
+  function renderVaultControlBar() {
+    const isUnlocked = Boolean(sessionStorage.getItem(SESSION_PWD_KEY));
+    const hasCloudVault = Boolean(state.encryptedNameVault?.ciphertext);
+
+    return `
+      <div class="bg-white rounded-xl p-3.5 shadow-sm border border-slate-200 flex flex-wrap items-center justify-between gap-3">
+        <div>
+          <div class="flex items-center gap-2 flex-wrap">
+            <span class="text-sm font-black text-slate-800">🔐 端對端加密全名保險庫 (AES-256)</span>
+            <span class="text-xs px-2 py-0.5 rounded font-bold ${isUnlocked ? 'bg-emerald-100 text-emerald-800' : 'bg-amber-100 text-amber-800'}">
+              ${isUnlocked ? `🔓 已解鎖 (${Object.keys(localNameMap).length} 人同步中)` : hasCloudVault ? "🔒 已上鎖 (輸入密碼顯示全名)" : "⚠️ 尚未設定雲端加密密碼"}
+            </span>
+          </div>
+          <p class="text-xs text-slate-500 mt-0.5">關閉視窗即自動上鎖；雲端僅存密文，大電視永遠強制遮罩姓名。</p>
+        </div>
+        <div class="flex flex-wrap items-center gap-1.5 text-xs">
+          ${!isUnlocked ? `
+            <input id="vault-pwd-input" type="password" onkeydown="if(event.key==='Enter') unlockOrInitVault()" placeholder="${hasCloudVault ? '輸入部門主控密碼解鎖...' : '設定首次部門主控密碼...'}" class="border border-slate-300 rounded-lg px-3 py-1.5 text-xs w-44" />
+            <button onclick="unlockOrInitVault()" class="bg-teal-600 hover:bg-teal-700 text-white font-bold px-3 py-1.5 rounded-lg">
+              ${hasCloudVault ? "🔓 解鎖全名" : "🔐 加密並同步上雲"}
+            </button>
+          ` : `
+            <button onclick="lockVault()" class="bg-rose-600 hover:bg-rose-700 text-white font-bold px-3 py-1.5 rounded-lg">🔒 立即上鎖</button>
+          `}
+          <button onclick="exportUsbNameMap()" class="bg-slate-200 hover:bg-slate-300 text-slate-800 font-bold px-2.5 py-1.5 rounded-lg" title="下載全名對照表備份">💾 全名備份</button>
+          <label class="cursor-pointer bg-slate-200 hover:bg-slate-300 text-slate-800 font-bold px-2.5 py-1.5 rounded-lg" title="匯入全名對照表">
+            📂 匯入對照
+            <input type="file" accept=".json" onchange="importUsbNameMap(event)" class="hidden" />
+          </label>
+        </div>
+      </div>
+    `;
+  }
+
+  // =========================================================================
+  // 4. 初始資料庫種子 (54 位 Active 病人 + 32 位替假名單)
+  // =========================================================================
+  function buildInitialSeedData() {
+    const rawPatients = [
+      // 預選一三五 (24)
+      ["沈美玲", "active", [1,3,5], false, "梁", "兩邊", "士的(扶)", 1, false, ["OB腳", "Nustep", "沙包", "小單車"], "不趴低，不大動作郁左手"],
+      ["古文勝", "active", [1,3,5], false, "梁", "右", "扶實", 1, false, ["Nustep", "MOTO", "Buzz the Wire", "腳跟器(鐵)"], "危險 抱腳"],
+      ["黃忠強", "active", [1,3,5], false, "梁", "右", "無需助行器", 0, false, ["爬山", "SWITCH", "MOTO", "彈床"], ""],
+      ["盧樹好", "active", [1,3,5], false, "梁", "右", "無需助行器", 0, false, ["Buzz the Wire", "彈床", "練平衡", "吊慢跑步"], ""],
+      ["DELA CRUZ PAOLO BUSTOS", "active", [1,3,5], false, "謝", "左", "叉(推)", 1, false, ["企枱", "OB腳", "Sling 腳", "坐企"], ""],
+      ["甄麗琼", "active", [1,3,5], false, "梁", "左", "叉(推)", 1, false, ["Nustep", "牆上推波", "推手", "坐企"], ""],
+      ["吳志尹", "active", [1,3,5], false, "謝", "右", "叉(扶)", 1, false, ["Leg Press", "推波", "彈床", "吊慢跑步"], ""],
+      ["李薇娟", "active", [1,3,5], false, "梁", "右", "叉(扶)", 1, false, ["吊慢跑步", "MOTO", "藍平衡", "坐推手"], ""],
+      ["吳寶寶", "active", [1,3,5], false, "謝", "右", "扶實", 1, false, ["吊慢跑步", "推波", "練平衡", "OB/Legpress右腳"], ""],
+      ["楊源生", "active", [1,3,5], false, "謝", "X", "叉(坐)", 0, false, ["MOTO", "拱橋", "治療師拉筋", "企枱斜板"], ""],
+      ["梁仕雄", "active", [1,3,5], false, "謝", "左", "無需助行器", 0, false, ["MOTO", "彈床", "Nustep", "吊慢跑步"], "BP40%, 運動檢查 PR, RPE"],
+      ["陳偉雄", "active", [1,3,5], false, "謝", "左", "無需助行器", 0, false, ["Leg Press", "OB手", "波波拱橋", "MOTO"], "左肩痛"],
+      ["吳嘯軒", "active", [1,3,5], false, "謝", "右", "坐實", 0, false, ["OB腳", "震震", "彈床", "Leg Press"], ""],
+      ["林繼開", "active", [1,3,5], false, "謝", "左", "士的(扶)", 0, false, ["腳跟器(鐵)", "Nustep", "吊慢跑步", "治療師手法"], ""],
+      ["譚智仁", "active", [1,3,5], false, "梁", "右", "無需助行器", 0, false, ["SWITCH", "藍軟墊", "爬山", "吊跑步橫行"], ""],
+      ["梁金勝", "new", [1,3,5], false, "梁", "待評", "待評估", 0, false, [], "11/26 新CASE 收症評估"],
+      ["潘麗敏", "active", [1,3,5], false, "梁", "X", "士的(坐)", 0, false, ["OB腳", "吊慢跑步", "踩數字", "藍平衡"], ""],
+      ["馮月瑩", "active", [1,3,5], false, "梁", "左", "輪架(扶)", 1, false, ["Nustep", "小單車", "沙包", "推手"], ""],
+      ["宋紹良", "active", [1,3,5], false, "梁", "左", "無需助行器", 0, false, ["Nustep", "MOTO", "藍軟墊", "藍單車"], ""],
+      ["區赤朗", "active", [1,3,5], false, "謝", "左", "架(扶)", 1, false, ["OB腳", "踏板", "Nustep", "OB手"], ""],
+      ["劉巧美", "active", [1,3,5], false, "梁", "X", "坐實", 1, false, ["吊跑步橫行", "SWITCH", "OB手", "Nustep"], ""],
+      ["章寶花", "active", [1,3,5], false, "謝", "右", "扶實", 1, false, ["治療師行", "Leg Press", "企枱斜板", "OB腳"], ""],
+      ["黃偉雄", "active", [1,3,5], false, "梁", "左", "無需助行器", 0, false, ["Nustep", "OB手Y字", "MOTO", "核心訓練"], ""],
+      ["張兆基", "active", [1,3,5], false, "謝", "左", "叉(坐)", 0, false, ["Leg Press", "吊慢跑步", "核心訓練", "Nustep"], ""],
+
+      // 預選三 / 三五 / 五 (5)
+      ["周鳳美", "active", [3], false, "謝", "X", "士的(扶)", 1, false, ["MOTO", "吊慢跑步", "推波", "OB手"], ""],
+      ["鄭淑娟", "active", [3], false, "梁", "兩邊", "扶實", 1, false, ["吊慢跑步", "OB手背拉", "Gym波轉腰", "推波"], ""],
+      ["陳德輝", "active", [3,5], false, "梁", "X", "待補充", 0, false, [], "運動欄待補充"],
+      ["黃敬德", "active", [5], false, "謝", "右", "叉(扶)", 0, false, ["MOTO", "彈床", "波波拱橋", "Nustep"], ""],
+      ["林澤明", "active", [5], false, "梁", "兩邊", "無需助行器", 0, false, ["Nustep", "治療師手法", "船仔", "MINIPRESS"], ""],
+
+      // 預選二四 (18)
+      ["劉淑霞", "active", [2,4], false, "謝", "X", "待補充", 0, false, [], ""],
+      ["梁仲權", "active", [2,4], false, "梁", "左", "士的(坐)", 0, false, ["OB手背拉", "Gym波轉腰", "MOTO", "吊慢跑步"], ""],
+      ["譚泳釣", "active", [2,4], false, "謝", "左", "扶實", 0, false, ["吊慢跑步", "彈床", "Leg Press", "MOTO"], ""],
+      ["陳藹云", "active", [2,4], false, "梁", "右", "叉(扶)", 0, false, ["Nustep", "吊慢跑步", "踏板", "藍平衡"], ""],
+      ["魯麗娟", "active", [2,4], false, "梁", "右", "叉(扶)", 0, false, ["拱橋", "Sling 腳", "Nustep", "藍平衡"], ""],
+      ["CORELIO LIGAYA S.", "active", [2,4], false, "謝", "左", "士的(扶)", 0, false, ["Leg Press", "MOTO", "牆上推波", "治療師手法"], ""],
+      ["陳淑賢", "active", [2,4], false, "梁", "右", "士的(坐)", 0, false, ["SWITCH", "Leg Press", "練平衡", "藍單車"], ""],
+      ["鄧湖銓", "active", [2,4], false, "梁", "右", "叉(扶)", 0, false, ["波波拱橋", "Nustep", "推手", "吊慢跑步"], ""],
+      ["高燕珍", "active", [2,4], false, "謝", "兩邊", "扶實", 1, false, ["核心訓練", "Leg Press", "推波", "企枱斜板"], ""],
+      ["伍美蓮", "active", [2,4], false, "梁", "X", "待補充", 0, false, [], ""],
+      ["潘清桂", "active", [2,4], false, "梁", "左", "叉(坐)", 1, false, ["吊慢跑步", "MOTO", "Leg Press", "手腹機"], ""],
+      ["梁麗萍", "active", [2,4], false, "謝", "右", "叉(扶)", 0, false, ["吊慢跑步", "腳跟器(鐵)", "Nustep", "藍平衡"], ""],
+      ["秦燕珍", "active", [2,4], false, "謝", "右", "士的(坐)", 0, false, ["舉棍", "Nustep", "Gym波轉腰", "平衡跨欄"], ""],
+      ["鄭淑卿", "active", [2,4], false, "梁", "X", "待補充", 0, false, [], ""],
+      ["張敏兒", "active", [2,4], false, "梁", "右", "叉", 0, false, ["Nustep", "治療師手法", "吊慢跑步", "手腕機"], ""],
+      ["陳樂文", "active", [2,4], false, "梁", "右", "叉(扶)", 1, false, ["OB腳", "OB手", "MOTO", "藍軟墊"], ""],
+      ["蘇偉光", "active", [2,4], false, "梁", "右", "扶實", 0, false, ["Nustep", "推手", "治療師拉筋", "Gym波轉腰"], ""],
+      ["李國輝", "active", [2,4], false, "謝", "X", "待補充", 0, false, [], ""],
+
+      // 腎科 Renal (7)
+      ["盧顯明", "active", [1], true, "梁", "X", "待補充", 0, false, [], "腎科評估"],
+      ["董子蓉", "active", [1,5], true, "謝", "X", "叉(推)", 0, false, ["Nustep", "腳跟器(鐵)", "OB手", "起床訓練"], "MRSA 感染控制"],
+      ["鄧永浩", "active", [2], true, "梁", "右", "士的", 1, false, ["Leg Press", "MOTO", "Nustep", "企沙包"], "腎科評估"],
+      ["宋慧兒", "active", [3], true, "梁", "X", "輪架(扶)", 1, false, ["治療師拉筋", "小單車", "OB腳", "Nustep"], "不做拱橋(OPD跟進中)"],
+      ["蔡訓榮", "active", [4], true, "謝", "X", "待補充", 0, false, [], "腎科評估"],
+      ["謝樹堅", "active", [4], true, "謝", "X", "待補充", 0, false, [], "腎科評估"],
+      ["陳嘉莉", "active", [5], true, "謝", "X", "士的(坐)", 0, false, ["Leg Press", "OB腳", "上斜跑步", "彈床"], "腎科評估"],
+
+      // 替假名單 (32)
+      ["黎笑芬", "sub", [], false, "梁", "X", "待補充", 0, false, [], ""],
+      ["譚玉珍", "sub", [], false, "謝", "X", "待補充", 0, false, [], ""],
+      ["黎木嬌", "sub", [], false, "謝", "左", "無需助行器", 0, false, ["吊跑步橫行", "OB手", "Leg Press", "軟墊前後腳"], ""],
+      ["蔡宛薇", "sub", [], false, "謝", "左", "無需助行器", 0, false, ["練平衡", "震震", "OB手", "腳踩波"], ""],
+      ["鄭漢輝", "sub", [], false, "梁", "X", "待補充", 0, false, [], ""],
+      ["陳永華", "sub", [], false, "梁", "X", "待補充", 0, false, [], ""],
+      ["吳敏謙", "sub", [], false, "謝", "X", "無需助行器", 0, false, ["魔術貼滾輪", "OB手外旋", "推波", "踏板"], ""],
+      ["楊實業", "sub", [], false, "梁", "X", "待補充", 0, false, [], ""],
+      ["梁錦輝", "sub", [], false, "梁", "右", "士的", 0, false, ["行山杖", "吊跑步橫行", "腳跟器(鐵)", "SWITCH"], ""],
+      ["羅鳳儀", "sub", [], false, "謝", "X", "待補充", 0, false, [], ""],
+      ["陳美英", "sub", [], false, "謝", "左", "士的", 0, false, ["吊慢跑步", "平衡跨欄", "踩豆袋", "Leg Press"], ""],
+      ["黃熾昌", "sub", [], false, "謝", "右", "坐實", 0, false, ["吊慢跑步", "練平衡", "OB手背拉", "推波"], ""],
+      ["鄭明輝", "sub", [], false, "梁", "X", "待補充", 0, false, [], ""],
+      ["黃法旗", "sub", [], false, "梁", "X", "無需助行器", 0, false, ["魔術貼滾輪", "積木", "吊慢跑步", "OB手"], ""],
+      ["陳炎銓", "sub", [], false, "謝", "X", "士的", 0, false, ["吊彈床", "SWITCH", "踏板", "OB手"], ""],
+      ["陳栢枝", "sub", [], false, "梁", "X", "待補充", 0, false, [], ""],
+      ["黃淑儀", "sub", [], false, "謝", "X", "待補充", 0, false, [], ""],
+      ["劉珠帶", "sub", [], false, "梁", "X", "待補充", 0, false, [], ""],
+      ["魏文兒", "sub", [], false, "梁", "X", "叉(扶)", 0, false, ["治療師拉筋", "小單車", "OB腳", "Nustep"], ""],
+      ["翁瑩光", "sub", [], false, "謝", "X", "無需助行器", 0, false, ["爬山", "SWITCH", "弓字蹲", "OB手背拉"], ""],
+      ["袁有", "sub", [], false, "梁", "X", "待補充", 0, false, [], ""],
+      ["王有榮", "sub", [], false, "謝", "X", "扶實", 1, false, ["Leg Press", "跑步機1.8MPH", "平衡墊+跨欄", "推手"], ""],
+      ["梁鳳儀", "sub", [], false, "梁", "X", "叉(扶)", 0, false, ["吊慢跑步", "治療師拉筋", "推波", "推波左"], ""],
+      ["梁伯鉅", "sub", [], false, "謝", "左", "叉", 1, false, ["OB手背拉", "MOTO", "波波拱橋", "SWITCH"], ""],
+      ["黎族灝", "sub", [], false, "梁", "X", "叉", 1, false, ["Nustep", "沙包 2磅", "踏板", "跑步機吊行"], ""],
+      ["王紅玉", "sub", [], false, "謝", "X", "待補充", 0, false, [], ""],
+      ["李棠嘉", "sub", [], false, "梁", "X", "待補充", 0, false, [], ""],
+      ["陳全娣", "sub", [], false, "梁", "X", "無需助行器", 1, false, ["爬山", "中跑步", "沙包 2磅", "Nustep"], ""],
+      ["周濟生", "sub", [], false, "謝", "X", "待補充", 0, false, [], ""],
+      ["謝敏儀", "sub", [], false, "梁", "X", "待補充", 0, false, [], ""],
+      ["朱國樑", "sub", [], false, "梁", "左", "無需助行器", 0, false, ["上斜跑步", "OB手背拉", "MOTO", "震震"], ""],
+      ["梁悅芯", "sub", [], false, "謝", "X", "待補充", 0, false, [], ""]
+    ];
+
+    const patients = {};
+    const generatedNameMap = {};
+
+    rawPatients.forEach((row, idx) => {
+      const id = "DRC-" + String(idx + 1).padStart(3, "0");
+      const [fullName, status, days, isRenal, pt, side, aid, fallRiskCount, smartRehab, exList, notes] = row;
+      generatedNameMap[id] = fullName;
+      patients[id] = {
+        id,
+        maskedName: maskPatientName(fullName),
+        status,
+        days,
+        isRenal,
+        pt,
+        side,
+        recommendedAid: aid,
+        fallRiskCount,
+        fallEduCompleted: fallRiskCount > 0 ? true : false,
+        smartRehab,
+        reviewDate: "",
+        finalDate: "",
+        reviewDone: false,
+        finalDone: false,
+        exercises: exList,
+        notes
+      };
+    });
+
+    localNameMap = { ...generatedNameMap, ...localNameMap };
+    localStorage.setItem(USB_MAP_STORAGE_KEY, JSON.stringify(localNameMap));
+
+    const todayStr = new Date().toISOString().split("T")[0];
+    const dow = new Date().getDay();
+    const targetDow = (dow >= 1 && dow <= 5) ? dow : 1;
+
+    const todayCandidates = Object.values(patients).filter(p => (p.status === "active" || p.status === "new") && p.days.includes(targetDow));
+    const regularCands = todayCandidates.filter(p => !p.isRenal);
+    const renalCands = todayCandidates.filter(p => p.isRenal);
+
+    const buildSessionSlots = (list, renalList) => {
+      const slots = {};
+      for (let i = 1; i <= 15; i++) {
+        const p = list[i - 1];
+        slots[i] = p ? createSlotAssignment(p) : null;
+      }
+      const renal = {};
+      for (let r = 1; r <= 2; r++) {
+        const rp = renalList[r - 1];
+        renal[r] = rp ? createSlotAssignment(rp) : null;
+      }
+      return { slots, renal };
+    };
+
+    const s1 = buildSessionSlots(regularCands.slice(0, 10), renalCands.slice(0, 1));
+    const s2 = buildSessionSlots(regularCands.slice(10, 20), renalCands.slice(1, 2));
+
+    return {
+      settings: {
+        showPtOnTv: true,
+        activeTvSession: 1,
+        lastConfirmedDate: ""
+      },
+      encryptedNameVault: null,
+      exerciseLibrary: DEFAULT_EXERCISE_CATEGORIES,
+      patients,
+      todaySchedule: {
+        date: todayStr,
+        session1: s1,
+        session2: s2
+      },
+      caseConference: {
+        meetingDate: "",
+        patientIds: []
+      },
+      docChecklist: {}
+    };
+  }
+
+  function createSlotAssignment(patient) {
+    let baseEx = [...(patient.exercises || [])];
+    if (patient.fallRiskCount > 0 && !patient.fallEduCompleted) {
+      baseEx = ["預防跌倒教學 (Fall Prevention Education)", ...baseEx.filter(e => !e.includes("預防跌倒教學"))].slice(0, 4);
+    } else {
+      baseEx = baseEx.slice(0, 4);
+    }
+    while (baseEx.length < 4) baseEx.push("");
+
+    return {
+      patientId: patient.id,
+      awayStatus: "",
+      preBp: "",
+      postBp: "",
+      exercises: baseEx.map((name) => ({
+        name,
+        isAutoFallEdu: name.includes("預防跌倒教學"),
+        status: "pending", // "pending" | "active" | "done"
+        startedAt: null,
+        durationMin: 0
+      }))
+    };
+  }
+
+  // =========================================================================
+  // 5. 狀態儲存與實時同步層 (防覆蓋保護 + 局部路徑更新 + 結構補齊)
+  // =========================================================================
+  const LOCAL_STATE_KEY = "TWH_DRC_SYSTEM_STATE_V3";
+  let state = JSON.parse(localStorage.getItem(LOCAL_STATE_KEY) || "null") || buildInitialSeedData();
+
+  function normalizeCloudState(raw) {
+    const base = buildInitialSeedData();
+    const merged = {
+      ...base,
+      ...raw,
+      settings: { ...base.settings, ...(raw.settings || {}) },
+      patients: raw.patients || {},
+      docChecklist: raw.docChecklist || {},
+      caseConference: {
+        meetingDate: raw.caseConference?.meetingDate || "",
+        patientIds: raw.caseConference?.patientIds || []
+      }
+    };
+
+    Object.values(merged.patients).forEach(p => {
+      if (!Array.isArray(p.days)) p.days = [];
+      if (!Array.isArray(p.exercises)) p.exercises = [];
+    });
+
+    ["session1", "session2"].forEach(sk => {
+      if (!merged.todaySchedule[sk]) merged.todaySchedule[sk] = { slots: {}, renal: {} };
+      if (!merged.todaySchedule[sk].slots) merged.todaySchedule[sk].slots = {};
+      if (!merged.todaySchedule[sk].renal) merged.todaySchedule[sk].renal = {};
+      Object.values(merged.todaySchedule[sk].slots).forEach(assign => {
+        if (assign && !Array.isArray(assign.exercises)) assign.exercises = [];
+      });
+      Object.values(merged.todaySchedule[sk].renal).forEach(assign => {
+        if (assign && !Array.isArray(assign.exercises)) assign.exercises = [];
+      });
+    });
+
+    return merged;
+  }
+
+  function saveState(partialUpdates = null) {
+    localStorage.setItem(LOCAL_STATE_KEY, JSON.stringify(state));
+    if (useFirebase && db) {
+      if (!hasInitialSync) {
+        alert("⚠️ 正在與雲端同步最新資料，請稍候 1 秒再操作，以防覆蓋現有排程。");
+        return;
+      }
+      if (partialUpdates && typeof partialUpdates === "object") {
+        partialUpdates["_lastUpdated"] = serverTimestamp();
+        update(ref(db, "drc_system"), partialUpdates).catch(err => console.error("Firebase partial update error:", err));
+      } else {
+        state._lastUpdated = serverTimestamp();
+        update(ref(db, "drc_system"), state).catch(err => console.error("Firebase sync error:", err));
+      }
+    }
+    render();
+  }
+
+  window.manualInitCloudDatabase = () => {
+    if (!useFirebase || !db) return alert("目前為本機離線模式，請先填入 Firebase 設定。");
+    if (!confirm("⚠️ 確定要將預設名單寫入雲端嗎？這會覆蓋現有的雲端資料！")) return;
+    const freshSeed = buildInitialSeedData();
+    freshSeed._lastUpdated = serverTimestamp();
+    set(ref(db, "drc_system"), freshSeed)
+      .then(() => {
+        hasInitialSync = true;
+        alert("✅ 已成功建立雲端初始資料庫！");
+      })
+      .catch(err => alert("寫入失敗：" + err.message));
+  };
+
+  function subscribeFirebase() {
+    if (!db) return;
+    onValue(ref(db, "drc_system"), async (snapshot) => {
+      const val = snapshot.val();
+      if (val) {
+        hasInitialSync = true;
+        state = normalizeCloudState(val);
+
+        const activePwd = sessionStorage.getItem(SESSION_PWD_KEY);
+        if (activePwd && state.encryptedNameVault?.ciphertext) {
+          try {
+            const decrypted = await decryptNameMapWithPassword(state.encryptedNameVault, activePwd);
+            if (decrypted) {
+              localNameMap = decrypted;
+              localStorage.setItem(USB_MAP_STORAGE_KEY, JSON.stringify(localNameMap));
+            }
+          } catch (e) {
+            console.warn("Auto-decrypt skipped:", e);
+          }
+        } else if (state.encryptedNameVault?.ciphertext && !activePwd) {
+          localNameMap = {};
+          localStorage.removeItem(USB_MAP_STORAGE_KEY);
+        }
+
+        localStorage.setItem(LOCAL_STATE_KEY, JSON.stringify(state));
+        render();
+      } else {
+        hasInitialSync = true;
+        console.warn("Firebase drc_system 目前為空庫，等待管理員手動初始化。");
+        render();
+      }
+    });
+  }
+
+  // =========================================================================
+  // 6. 輔助元件：多層外圈跌倒三角、時間戳計時計算、BP監控判斷
+  // =========================================================================
+  function renderFallRiskTriangle(riskCount, size = 32) {
+    if (!riskCount || riskCount <= 0) return "";
+    const outerRings = Math.max(0, riskCount - 1);
+    let ringsSvg = "";
+    for (let i = outerRings; i >= 1; i--) {
+      const pad = i * 4;
+      ringsSvg += `<polygon points="50,${6 - pad} ${94 + pad},${88 + pad} ${6 - pad},${88 + pad}" fill="none" stroke="#dc2626" stroke-width="5" />`;
+    }
+    return `
+      <span class="inline-flex items-center gap-1" title="跌倒風險項目數: ${riskCount} (外圈數: ${outerRings})">
+        <svg width="${size}" height="${size}" viewBox="-15 -15 130 130" class="overflow-visible">
+          ${ringsSvg}
+          <polygon points="50,12 90,85 10,85" fill="#ef4444" stroke="#991b1b" stroke-width="4"/>
+          <text x="50" y="72" text-anchor="middle" fill="white" font-size="38" font-weight="900">!</text>
+        </svg>
+        ${outerRings > 0 ? `<span class="text-[11px] font-black text-red-700 bg-red-100 px-1 rounded">+${outerRings}圈</span>` : ""}
+      </span>
+    `;
+  }
+
+  function getDateAlertStatus(dateStr, isDone) {
+    if (!dateStr || isDone) return null;
+    const today = new Date();
+    today.setHours(0, 0, 0, 0);
+    const target = new Date(dateStr);
+    target.setHours(0, 0, 0, 0);
+    const diffDays = Math.ceil((target - today) / (1000 * 60 * 60 * 24));
+    if (diffDays <= 7) return { urgent: true, diffDays };
+    return { urgent: false, diffDays };
+  }
+
+  function formatElapsedFromTimestamp(startedAt) {
+    if (!startedAt) return "00:00";
+    const sec = Math.max(0, Math.floor((Date.now() - startedAt) / 1000));
+    const m = String(Math.floor(sec / 60)).padStart(2, "0");
+    const s = String(sec % 60).padStart(2, "0");
+    return `${m}:${s}`;
+  }
+
+  function needsBpMonitoring(patient, assign) {
+    if (!patient || !assign) return false;
+    if (patient.isRenal) return true;
+    if ((patient.notes || "").toUpperCase().includes("BP") || (patient.notes || "").includes("低血壓")) return true;
+    return (assign.exercises || []).some(e => (e.name || "").includes("企枱") || (e.name || "").includes("企台") || (e.name || "").includes("企斜板"));
+  }
+
+  // =========================================================================
+  // 7. 視圖路由控制
+  // =========================================================================
+  const urlParams = new URLSearchParams(window.location.search);
+  let currentView = urlParams.get("view") || (urlParams.get("slot") ? "qr" : "tv");
+  let qrSession = parseInt(urlParams.get("session") || "1", 10);
+  let qrSlot = parseInt(urlParams.get("slot") || "1", 10);
+  let adminSelectedSession = 1;
+  let adminTab = "today";
+
+  window.switchView = (view) => {
+    currentView = view;
+    const url = new URL(window.location);
+    url.searchParams.set("view", view);
+    url.searchParams.delete("slot");
+    url.searchParams.delete("session");
+    window.history.pushState({}, "", url);
+    render();
+  };
+
+  function updateNavHighlight() {
+    ["tv", "admin", "assistant", "qrprint"].forEach(v => {
+      const btn = document.getElementById("nav-" + v);
+      if (btn) {
+        btn.className = (currentView === v)
+          ? "px-3 py-1.5 rounded bg-teal-500 text-slate-950 font-bold shadow"
+          : "px-3 py-1.5 rounded bg-slate-700 hover:bg-slate-600 transition font-medium";
+      }
+    });
+  }
+
+  // =========================================================================
+  // 8. 視圖 1：大電視看板 (?view=tv) - 遠距離大字體優化 + 嚴格姓名遮罩
+  // =========================================================================
+  function renderTvView() {
+    const activeSess = state.settings?.activeTvSession || 1;
+    const sessKey = activeSess === 1 ? "session1" : "session2";
+    const sessObj = state.todaySchedule?.[sessKey] || { slots: {}, renal: {} };
+    const showPt = state.settings?.showPtOnTv !== false;
+
+    const sessTheme = activeSess === 1
+      ? { badge: "bg-sky-600 text-white", border: "border-sky-500", label: "第一節 (09:30 - 10:40) · 藍色底紙" }
+      : { badge: "bg-amber-500 text-slate-950", border: "border-amber-500", label: "第二節 (10:50 - 11:50) · 橙色底紙" };
+
+    let cardsHtml = "";
+    for (let i = 1; i <= 15; i++) {
+      const assign = sessObj.slots?.[i];
+      if (!assign && i > 12) continue;
+      const p = assign ? state.patients[assign.patientId] : null;
+      cardsHtml += renderTvCard(i, assign, p, showPt, activeSess, false);
+    }
+
+    let renalHtml = "";
+    for (let r = 1; r <= 2; r++) {
+      const assign = sessObj.renal?.[r];
+      const p = assign ? state.patients[assign.patientId] : null;
+      renalHtml += renderTvCard(`R${r}`, assign, p, showPt, activeSess, true);
+    }
+
+    return `
+      <div class="space-y-3.5">
+        <div class="bg-white rounded-xl p-3 shadow-sm border-l-8 ${sessTheme.border} flex flex-wrap items-center justify-between gap-3">
+          <div class="flex items-center gap-3">
+            <span class="px-3.5 py-1.5 rounded-lg font-black text-lg ${sessTheme.badge}">${sessTheme.label}</span>
+            <span class="text-slate-600 font-bold text-base">日期：${state.todaySchedule?.date || ""}</span>
+            <span id="live-clock" class="font-mono font-black text-2xl text-slate-900"></span>
+          </div>
+          <div class="flex items-center gap-2 no-print">
+            <button onclick="setTvSession(1)" class="px-3.5 py-1.5 rounded-lg text-sm font-bold ${activeSess === 1 ? 'bg-sky-600 text-white' : 'bg-slate-200 text-slate-700'}">切換第一節</button>
+            <button onclick="setTvSession(2)" class="px-3.5 py-1.5 rounded-lg text-sm font-bold ${activeSess === 2 ? 'bg-amber-500 text-slate-950' : 'bg-slate-200 text-slate-700'}">切換第二節</button>
+          </div>
+        </div>
+
+        <div class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 gap-3">
+          ${cardsHtml}
+        </div>
+
+        <div class="bg-purple-50/90 border-2 border-purple-300 rounded-xl p-3">
+          <div class="text-sm font-black text-purple-900 uppercase tracking-wider mb-2 flex items-center gap-2">
+            <span class="bg-purple-700 text-white px-2.5 py-0.5 rounded">RENAL 腎科專欄</span>
+            <span>專屬評估與運動監察區</span>
+          </div>
+          <div class="grid grid-cols-1 md:grid-cols-2 gap-3">
+            ${renalHtml}
+          </div>
+        </div>
+      </div>
+    `;
+  }
+
+  function renderTvCard(slotNum, assign, p, showPt, activeSess, isRenalSlot) {
+    const slotColor = activeSess === 1 ? "bg-sky-700 text-white" : "bg-amber-500 text-slate-950";
+    if (!assign || !p) {
+      return `
+        <div class="bg-white/60 border-2 border-dashed border-slate-300 rounded-xl p-3.5 flex flex-col justify-between min-h-[210px]">
+          <span class="text-xs text-slate-400 font-bold">空置號碼位</span>
+          <div class="text-center text-slate-400 font-bold text-base">待安排病人</div>
+          <div class="flex justify-between items-end">
+            <span class="px-3 py-0.5 rounded font-black text-lg ${slotColor}">${String(slotNum).padStart(2, "0")}</span>
+          </div>
+        </div>
+      `;
+    }
+
+    const isAway = Boolean(assign.awayStatus);
+    const revAlert = getDateAlertStatus(p.reviewDate, p.reviewDone);
+    const finAlert = getDateAlertStatus(p.finalDate, p.finalDone);
+    const showBpBadge = needsBpMonitoring(p, assign);
+
+    return `
+      <div class="bg-white rounded-xl shadow-sm border-2 ${isAway ? 'border-slate-300 opacity-60' : (isRenalSlot ? 'border-purple-400' : 'border-slate-200')} p-3.5 flex flex-col justify-between relative transition min-h-[210px]">
+        <!-- 頂部：左上 PT + 右上徽章與跌倒三角 -->
+        <div class="flex items-start justify-between gap-1.5 mb-1.5">
+          <div>
+            ${showPt ? `<span class="inline-block bg-slate-900 text-white font-black text-sm px-2.5 py-0.5 rounded-md">PT: ${p.pt || "-"}</span>` : `<span class="inline-block h-6"></span>`}
+          </div>
+          <div class="flex items-center gap-1 flex-wrap justify-end">
+            ${p.status === "new" ? `<span class="bg-emerald-600 text-white text-xs font-black px-2 py-0.5 rounded animate-bounce">NEW</span>` : ""}
+            ${p.status === "sub" ? `<span class="bg-indigo-600 text-white text-xs font-black px-2 py-0.5 rounded">替</span>` : ""}
+            ${p.isRenal ? `<span class="bg-purple-700 text-white text-xs font-bold px-1.5 py-0.5 rounded">腎</span>` : ""}
+            ${p.smartRehab ? `<span class="bg-cyan-600 text-white text-xs font-bold px-1.5 py-0.5 rounded">SR</span>` : ""}
+            ${showBpBadge ? `<span class="bg-rose-100 text-rose-800 border border-rose-300 text-[11px] font-black px-1.5 py-0.5 rounded">BP</span>` : ""}
+            ${revAlert ? `<span class="${revAlert.urgent ? 'bg-amber-500 text-slate-950 alert-pulse' : 'bg-slate-200 text-slate-700'} text-xs font-black px-1.5 py-0.5 rounded">Rev ${revAlert.diffDays}d</span>` : ""}
+            ${finAlert ? `<span class="${finAlert.urgent ? 'bg-rose-600 text-white alert-pulse' : 'bg-slate-200 text-slate-700'} text-xs font-black px-1.5 py-0.5 rounded">Fin ${finAlert.diffDays}d</span>` : ""}
+            ${renderFallRiskTriangle(p.fallRiskCount, 30)}
+          </div>
+        </div>
+
+        <!-- 中部：高對比大字體遮罩姓名 + 建議扶行 -->
+        <div class="mb-2">
+          <div class="flex items-baseline justify-between gap-2">
+            <h2 class="text-2xl xl:text-[26px] font-black text-slate-950 tracking-wide leading-tight">${getDisplayName(p, true)}</h2>
+            ${isAway ? `<span class="bg-amber-100 text-amber-950 border border-amber-400 text-xs font-black px-2 py-0.5 rounded shrink-0">暫離：${assign.awayStatus}</span>` : ""}
+          </div>
+          <div class="text-xs font-bold text-teal-900 bg-teal-50 border border-teal-200 rounded px-2 py-0.5 mt-1 inline-block">
+            建議：${p.recommendedAid || "待評估"} ${p.side && p.side !== "X" ? `(${p.side})` : ""}
+          </div>
+        </div>
+
+        <!-- 4 個運動進度格（含實時時間戳記倒數） -->
+        <div class="grid grid-cols-2 gap-1.5 mb-2">
+          ${(assign.exercises || []).map((ex, idx) => {
+            if (!ex.name) return `<div class="bg-slate-100 text-slate-400 text-xs rounded p-1.5 text-center border border-slate-200">-</div>`;
+            const exStyle = ex.status === "done"
+              ? "bg-emerald-600 text-white border-emerald-700"
+              : ex.status === "active"
+                ? "bg-amber-400 text-slate-950 border-amber-500 font-black"
+                : ex.isAutoFallEdu
+                  ? "bg-red-50 text-red-900 border-red-300 font-bold"
+                  : "bg-slate-100 text-slate-900 border-slate-300 font-bold";
+            const timerHtml = ex.status === "active" && ex.startedAt
+              ? `<span class="live-ex-timer font-mono text-[11px] bg-black/15 px-1 rounded ml-1" data-started="${ex.startedAt}">${formatElapsedFromTimestamp(ex.startedAt)}</span>`
+              : ex.status === "done" && ex.durationMin
+                ? `<span class="text-[11px] opacity-90 ml-1">(${ex.durationMin}m)</span>`
+                : "";
+            return `
+              <div class="rounded p-1.5 text-xs border ${exStyle} flex items-center justify-between gap-1 overflow-hidden" title="${ex.name}">
+                <span class="truncate ${ex.status === 'done' ? 'line-through' : ''}">${ex.status === "done" ? "✓" : ex.status === "active" ? "▶" : `${idx + 1}.`} ${ex.name}</span>
+                ${timerHtml}
+              </div>
+            `;
+          }).join("")}
+        </div>
+
+        <!-- 底部：左下固定號碼 -->
+        <div class="flex items-center justify-between pt-1 border-t border-slate-100">
+          <span class="px-3 py-0.5 rounded font-black text-lg ${slotColor}">${String(slotNum).padStart(2, "0")}</span>
+          <a href="?session=${activeSess}&slot=${slotNum}" class="text-xs text-slate-400 hover:text-teal-600 font-bold no-print">模擬掃描 QR →</a>
+        </div>
+      </div>
+    `;
+  }
+
+  window.setTvSession = (s) => {
+    state.settings.activeTvSession = s;
+    saveState({ "settings/activeTvSession": s });
+  };
+
+  // =========================================================================
+  // 9. 視圖 2：治療師主控台 (?view=admin)
+  // =========================================================================
+  function renderAdminView() {
+    const showPt = state.settings?.showPtOnTv !== false;
+
+    return `
+      <div class="space-y-4">
+        ${renderVaultControlBar()}
+
+        <div class="flex flex-wrap items-center justify-between gap-2 border-b border-slate-300 pb-2">
+          <div class="flex flex-wrap gap-1.5">
+            <button onclick="setAdminTab('today')" class="px-3.5 py-2 rounded-lg font-bold text-sm ${adminTab === 'today' ? 'bg-teal-600 text-white' : 'bg-white text-slate-700'}">📅 今日兩節排程與運動</button>
+            <button onclick="setAdminTab('weekly')" class="px-3.5 py-2 rounded-lg font-bold text-sm ${adminTab === 'weekly' ? 'bg-teal-600 text-white' : 'bg-white text-slate-700'}">🗓️ 星期五下週預排精靈</button>
+            <button onclick="setAdminTab('patients')" class="px-3.5 py-2 rounded-lg font-bold text-sm ${adminTab === 'patients' ? 'bg-teal-600 text-white' : 'bg-white text-slate-700'}">👥 病人總庫與跌倒評估</button>
+            <button onclick="setAdminTab('checklist')" class="px-3.5 py-2 rounded-lg font-bold text-sm ${adminTab === 'checklist' ? 'bg-teal-600 text-white' : 'bg-white text-slate-700'}">✅ 收工 Documentation & CMS</button>
+            <button onclick="setAdminTab('graduated')" class="px-3.5 py-2 rounded-lg font-bold text-sm ${adminTab === 'graduated' ? 'bg-teal-600 text-white' : 'bg-white text-slate-700'}">🎓 畢業生檔案庫</button>
+          </div>
+          <div class="flex flex-wrap items-center gap-1.5 text-xs">
+            <button onclick="toggleShowPt()" class="px-3 py-1.5 rounded-lg font-bold border ${showPt ? 'bg-indigo-50 border-indigo-300 text-indigo-800' : 'bg-slate-100 border-slate-300 text-slate-600'}">
+              ${showPt ? "👁️ 大電視顯示 PT：開" : "🙈 大電視顯示 PT：關"}
+            </button>
+            <button onclick="exportFullBackup()" class="bg-slate-700 hover:bg-slate-800 text-white font-bold px-2.5 py-1.5 rounded-lg">📦 匯出全庫備份</button>
+            <label class="cursor-pointer bg-slate-200 hover:bg-slate-300 text-slate-800 font-bold px-2.5 py-1.5 rounded-lg">
+              📥 還原備份
+              <input type="file" accept=".json" onchange="importFullBackup(event)" class="hidden" />
+            </label>
+          </div>
+        </div>
+
+        ${adminTab === "today" ? renderAdminTodayTab() : ""}
+        ${adminTab === "weekly" ? renderAdminWeeklyTab() : ""}
+        ${adminTab === "patients" ? renderAdminPatientsTab() : ""}
+        ${adminTab === "checklist" ? renderAdminChecklistTab() : ""}
+        ${adminTab === "graduated" ? renderAdminGraduatedTab() : ""}
+      </div>
+    `;
+  }
+
+  function renderAdminTodayTab() {
+    const sessKey = adminSelectedSession === 1 ? "session1" : "session2";
+    const sessObj = state.todaySchedule?.[sessKey] || { slots: {}, renal: {} };
+    const availablePatients = Object.values(state.patients).filter(p => p.status !== "graduated");
+
+    let rowsHtml = "";
+    for (let i = 1; i <= 15; i++) {
+      const assign = sessObj.slots?.[i];
+      const p = assign ? state.patients[assign.patientId] : null;
+      rowsHtml += renderAdminSlotRow(adminSelectedSession, false, i, assign, p, availablePatients);
+    }
+
+    let renalRowsHtml = "";
+    for (let r = 1; r <= 2; r++) {
+      const assign = sessObj.renal?.[r];
+      const p = assign ? state.patients[assign.patientId] : null;
+      renalRowsHtml += renderAdminSlotRow(adminSelectedSession, true, r, assign, p, availablePatients.filter(x => x.isRenal));
+    }
+
+    return `
+      <div class="space-y-4">
+        <div class="flex flex-wrap items-center justify-between gap-2 bg-white p-3 rounded-xl shadow-sm">
+          <div class="flex items-center gap-2">
+            <button onclick="setAdminSession(1)" class="px-4 py-2 rounded-lg font-black text-sm ${adminSelectedSession === 1 ? 'bg-sky-600 text-white' : 'bg-slate-100 text-slate-700'}">第一節 (09:30-10:40 · 藍紙)</button>
+            <button onclick="setAdminSession(2)" class="px-4 py-2 rounded-lg font-black text-sm ${adminSelectedSession === 2 ? 'bg-amber-500 text-slate-950' : 'bg-slate-100 text-slate-700'}">第二節 (10:50-11:50 · 橙紙)</button>
+          </div>
+          <div class="flex flex-wrap items-center gap-2">
+            <button onclick="openMorningPopup()" class="bg-slate-800 text-white text-xs font-bold px-3 py-2 rounded-lg hover:bg-slate-700">☀️ 今日名單確認彈窗</button>
+            <button onclick="openNewExerciseModal()" class="bg-teal-600 text-white text-xs font-bold px-3 py-2 rounded-lg hover:bg-teal-700">➕ 新增運動至庫</button>
+            <button onclick="resetSessionProgress(${adminSelectedSession})" class="bg-amber-100 hover:bg-amber-200 text-amber-900 border border-amber-300 text-xs font-bold px-3 py-2 rounded-lg">🔄 僅重置本節進度</button>
+            <button onclick="manualInitCloudDatabase()" class="bg-rose-700 text-white text-xs font-bold px-3 py-2 rounded-lg hover:bg-rose-800">🗄️ 首次初始化雲端空庫</button>
+          </div>
+        </div>
+
+        <div class="bg-white rounded-xl shadow-sm overflow-x-auto">
+          <table class="w-full text-left border-collapse text-sm">
+            <thead>
+              <tr class="bg-slate-800 text-white text-xs">
+                <th class="p-2.5 w-16">號碼</th>
+                <th class="p-2.5 w-52">病人 (解鎖顯示全名)</th>
+                <th class="p-2.5 w-32">狀態 / BP監控</th>
+                <th class="p-2.5">4 個運動處方 (點擊切換狀態 · 點時鐘可手動改時間)</th>
+                <th class="p-2.5 w-36">操作</th>
+              </tr>
+            </thead>
+            <tbody class="divide-y divide-slate-200">
+              ${rowsHtml}
+              <tr class="bg-purple-100 text-purple-900 font-black text-xs"><td colspan="5" class="px-3 py-1.5">RENAL 腎科專欄</td></tr>
+              ${renalRowsHtml}
+            </tbody>
+          </table>
+        </div>
+      </div>
+    `;
+  }
+
+  function renderAdminSlotRow(sessNum, isRenal, slotIdx, assign, p, candidateList) {
+    const slotLabel = isRenal ? `R${slotIdx}` : String(slotIdx).padStart(2, "0");
+    if (!assign || !p) {
+      return `
+        <tr class="hover:bg-slate-50">
+          <td class="p-2.5 font-black text-slate-500">${slotLabel} ${!isRenal && slotIdx > 12 ? '<span class="text-[10px] bg-slate-200 px-1 rounded">備</span>' : ''}</td>
+          <td colspan="4" class="p-2.5">
+            <select onchange="assignPatientToSlot(${sessNum}, ${isRenal}, ${slotIdx}, this.value)" class="border border-slate-300 rounded px-2.5 py-1.5 text-xs bg-white">
+              <option value="">+ 安排病人進入此號碼位...</option>
+              ${candidateList.map(c => `<option value="${c.id}">${getDisplayName(c)} (${c.status === 'sub' ? '替假' : c.status === 'new' ? 'NEW' : 'Active'} · PT:${c.pt})</option>`).join("")}
+            </select>
+          </td>
+        </tr>
+      `;
+    }
+
+    const showBp = needsBpMonitoring(p, assign);
+
+    return `
+      <tr class="hover:bg-slate-50">
+        <td class="p-2.5 font-black text-base ${sessNum === 1 ? 'text-sky-700' : 'text-amber-600'}">${slotLabel}</td>
+        <td class="p-2.5">
+          <div class="font-black text-slate-900 flex items-center gap-1.5">
+            <span>${getDisplayName(p)}</span>
+            ${renderFallRiskTriangle(p.fallRiskCount, 20)}
+          </div>
+          <div class="text-xs text-slate-500">PT: ${p.pt} · 建議: ${p.recommendedAid}</div>
+          ${(assign.preBp || assign.postBp) ? `<div class="text-[11px] font-mono font-bold text-rose-700 mt-0.5">BP: ${assign.preBp || "-"} → ${assign.postBp || "-"}</div>` : ""}
+          ${p.notes ? `<div class="text-[11px] text-rose-600 font-bold mt-0.5">⚠️ ${p.notes}</div>` : ""}
+        </td>
+        <td class="p-2.5 space-y-1">
+          <select onchange="setSlotAwayStatus(${sessNum}, ${isRenal}, ${slotIdx}, this.value)" class="w-full border border-slate-300 rounded px-1.5 py-1 text-xs">
+            <option value="" ${!assign.awayStatus ? "selected" : ""}>🟢 在場訓練</option>
+            <option value="ST" ${assign.awayStatus === "ST" ? "selected" : ""}>🗣️ 見 ST</option>
+            <option value="CP" ${assign.awayStatus === "CP" ? "selected" : ""}>🧠 見 CP</option>
+            <option value="DR" ${assign.awayStatus === "DR" ? "selected" : ""}>👨‍⚕️ 見 DR</option>
+            <option value="Nurse" ${assign.awayStatus === "Nurse" ? "selected" : ""}>💉 見 Nurse</option>
+            <option value="廁所" ${assign.awayStatus === "廁所" ? "selected" : ""}>🚻 去廁所</option>
+            <option value="早退" ${assign.awayStatus === "早退" ? "selected" : ""}>🏠 早退</option>
+          </select>
+          <div class="flex gap-1">
+            <button onclick="openPatientEditModal('${p.id}')" class="flex-1 text-[11px] bg-slate-100 hover:bg-slate-200 text-slate-700 font-bold py-1 rounded">評估/運動</button>
+            <button onclick="openBpTimerModal(${sessNum}, ${isRenal}, ${slotIdx}, 0)" class="text-[11px] ${showBp ? 'bg-rose-100 text-rose-800 border border-rose-300' : 'bg-slate-100 text-slate-600'} font-bold px-2 py-1 rounded" title="記錄 Pre/Post BP 及手動時間">BP/時間</button>
+          </div>
+        </td>
+        <td class="p-2.5">
+          <div class="grid grid-cols-2 lg:grid-cols-4 gap-1.5">
+            ${(assign.exercises || []).map((ex, exIdx) => `
+              <div class="border rounded p-1.5 text-xs transition flex flex-col justify-between ${
+                !ex.name ? 'bg-slate-50 text-slate-400 border-dashed' :
+                ex.status === 'done' ? 'bg-emerald-600 text-white border-emerald-700' :
+                ex.status === 'active' ? 'bg-amber-400 text-slate-950 font-black border-amber-500' :
+                'bg-white hover:bg-teal-50 border-slate-300 font-bold'
+              }">
+                <div onclick="cycleExerciseStatus(${sessNum}, ${isRenal}, ${slotIdx}, ${exIdx})" class="cursor-pointer truncate" title="${ex.name}">${ex.name || "(空)"}</div>
+                ${ex.name ? `
+                  <div class="flex items-center justify-between text-[10px] mt-1 pt-1 border-t border-black/10">
+                    <span onclick="cycleExerciseStatus(${sessNum}, ${isRenal}, ${slotIdx}, ${exIdx})" class="cursor-pointer">
+                      ${ex.status === "done" ? `✓ ${ex.durationMin || 0}m` : ex.status === "active" ? `▶ <span class="live-ex-timer font-mono" data-started="${ex.startedAt}">${formatElapsedFromTimestamp(ex.startedAt)}</span>` : "點擊開始"}
+                    </span>
+                    <button onclick="openBpTimerModal(${sessNum}, ${isRenal}, ${slotIdx}, ${exIdx})" class="underline opacity-80 hover:opacity-100" title="手動修改時間">改時</button>
+                  </div>
+                ` : ""}
+              </div>
+            `).join("")}
+          </div>
+        </td>
+        <td class="p-2.5">
+          <div class="flex flex-wrap gap-1">
+            <button onclick="swapPatientSession(${sessNum}, ${isRenal}, ${slotIdx})" class="bg-indigo-100 hover:bg-indigo-200 text-indigo-800 text-xs font-bold px-2 py-1 rounded">⇄ 換節</button>
+            <button onclick="removeSlotPatient(${sessNum}, ${isRenal}, ${slotIdx})" class="bg-rose-100 hover:bg-rose-200 text-rose-800 text-xs font-bold px-2 py-1 rounded">✕ 移除</button>
+          </div>
+        </td>
+      </tr>
+    `;
+  }
+
+  // =========================================================================
+  // 10. 星期五預排 + 病人總庫 + 收工 Documentation & 英文 CMS 生成 + 畢業庫
+  // =========================================================================
+  function renderAdminWeeklyTab() {
+    const dayNames = { 1: "星期一", 2: "星期二", 3: "星期三", 4: "星期四", 5: "星期五" };
+    return `
+      <div class="bg-white rounded-xl p-4 shadow-sm space-y-4">
+        <div class="flex flex-wrap items-center justify-between gap-2">
+          <div>
+            <h3 class="font-black text-base text-slate-900">🗓️ 星期五下星期初步名單預排精靈</h3>
+            <p class="text-xs text-slate-500">系統已按每位 Active 病人的預設上堂日自動生成；可一鍵將指定日子名單套用至今日排程。</p>
+          </div>
+          <div class="flex gap-1.5 flex-wrap">
+            ${[1,2,3,4,5].map(d => `
+              <button onclick="applyDayDefaultsToToday(${d})" class="bg-slate-800 hover:bg-teal-600 text-white text-xs font-bold px-2.5 py-1.5 rounded-lg">套用${dayNames[d]}至今日</button>
+            `).join("")}
+          </div>
+        </div>
+        <div class="grid grid-cols-1 md:grid-cols-5 gap-3">
+          ${[1,2,3,4,5].map(d => {
+            const cands = Object.values(state.patients).filter(p => (p.status === "active" || p.status === "new") && (p.days || []).includes(d));
+            return `
+              <div class="border border-slate-200 rounded-lg p-2.5 bg-slate-50">
+                <div class="font-black text-sm text-slate-800 border-b pb-1.5 mb-2 flex justify-between">
+                  <span>${dayNames[d]}</span>
+                  <span class="text-xs bg-slate-200 px-1.5 rounded">${cands.length}人</span>
+                </div>
+                <div class="space-y-1 max-h-80 overflow-y-auto text-xs">
+                  ${cands.map(p => `
+                    <div class="bg-white p-1.5 rounded border border-slate-200 flex items-center justify-between">
+                      <span class="font-bold">${getDisplayName(p)} ${p.isRenal ? '<span class="text-purple-700">[腎]</span>' : ''}</span>
+                      <span class="text-slate-400">PT:${p.pt}</span>
+                    </div>
+                  `).join("")}
+                </div>
+              </div>
+            `;
+          }).join("")}
+        </div>
+      </div>
+    `;
+  }
+
+  function renderAdminPatientsTab() {
+    const list = Object.values(state.patients).filter(p => p.status !== "graduated");
+    return `
+      <div class="bg-white rounded-xl p-4 shadow-sm space-y-3">
+        <div class="flex flex-wrap justify-between items-center gap-2">
+          <h3 class="font-black text-base">👥 Active / New / 替假病人總庫 (${list.length} 人)</h3>
+          <button onclick="openNewPatientModal()" class="bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold px-3 py-2 rounded-lg">➕ 新增病人檔案</button>
+        </div>
+        <div class="overflow-x-auto">
+          <table class="w-full text-left text-xs border-collapse">
+            <thead>
+              <tr class="bg-slate-100 text-slate-700 border-b">
+                <th class="p-2">代號</th>
+                <th class="p-2">姓名 (解鎖顯示全名)</th>
+                <th class="p-2">狀態</th>
+                <th class="p-2">上堂日</th>
+                <th class="p-2">PT</th>
+                <th class="p-2">建議扶行</th>
+                <th class="p-2">跌倒風險</th>
+                <th class="p-2">Smart Rehab / Review / Final</th>
+                <th class="p-2">操作</th>
+              </tr>
+            </thead>
+            <tbody class="divide-y">
+              ${list.map(p => `
+                <tr class="hover:bg-slate-50">
+                  <td class="p-2 font-mono text-slate-500">${p.id}</td>
+                  <td class="p-2 font-black text-sm">${getDisplayName(p)} ${p.isRenal ? '<span class="bg-purple-100 text-purple-800 text-[10px] px-1 rounded">腎</span>' : ''}</td>
+                  <td class="p-2">${p.status === 'new' ? '<span class="bg-emerald-100 text-emerald-800 px-1.5 py-0.5 rounded font-bold">NEW</span>' : p.status === 'sub' ? '<span class="bg-indigo-100 text-indigo-800 px-1.5 py-0.5 rounded font-bold">替假</span>' : 'Active'}</td>
+                  <td class="p-2">${(p.days || []).join(",") || "-"}</td>
+                  <td class="p-2 font-bold">${p.pt || "-"}</td>
+                  <td class="p-2">${p.recommendedAid || "-"}</td>
+                  <td class="p-2">${renderFallRiskTriangle(p.fallRiskCount, 22) || '<span class="text-slate-400">無</span>'}</td>
+                  <td class="p-2">
+                    ${p.smartRehab ? '<span class="bg-cyan-100 text-cyan-800 px-1 rounded font-bold mr-1">SR</span>' : ''}
+                    ${p.reviewDate ? `Rev:${p.reviewDate}` : ''} ${p.finalDate ? `Fin:${p.finalDate}` : ''}
+                  </td>
+                  <td class="p-2">
+                    <button onclick="openPatientEditModal('${p.id}')" class="bg-slate-800 text-white px-2.5 py-1 rounded font-bold">設定 / 跌倒評估</button>
+                  </td>
+                </tr>
+              `).join("")}
+            </tbody>
+          </table>
+        </div>
+      </div>
+    `;
+  }
+
+  function renderAdminChecklistTab() {
+    const attendedIds = new Set();
+    ["session1", "session2"].forEach(sk => {
+      const sObj = state.todaySchedule?.[sk];
+      if (!sObj) return;
+      Object.values(sObj.slots || {}).forEach(a => a && attendedIds.add(a.patientId));
+      Object.values(sObj.renal || {}).forEach(a => a && attendedIds.add(a.patientId));
+    });
+
+    const byPt = {};
+    attendedIds.forEach(pid => {
+      const p = state.patients[pid];
+      if (!p) return;
+      const ptName = p.pt || "未指派PT";
+      if (!byPt[ptName]) byPt[ptName] = [];
+      byPt[ptName].push(p);
+    });
+
+    return `
+      <div class="bg-white rounded-xl p-4 shadow-sm space-y-4">
+        <div>
+          <h3 class="font-black text-base text-slate-900">✅ 每日收工 Documentation 防漏核對表 & 英文 CMS 草稿生成 (${state.todaySchedule?.date || ""})</h3>
+          <p class="text-xs text-slate-500">按負責治療師自動分組；可按「📋 複製 CMS」一鍵產生英文病歷草稿，貼上 CMS 後勾選完成。</p>
+        </div>
+        <div class="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
+          ${Object.entries(byPt).map(([pt, pts]) => `
+            <div class="border border-slate-200 rounded-xl p-3 bg-slate-50">
+              <div class="font-black text-sm text-slate-900 border-b pb-2 mb-2 flex justify-between">
+                <span>負責治療師：${pt}</span>
+                <span class="text-xs text-teal-700">${pts.filter(x => state.docChecklist?.[x.id]).length} / ${pts.length} 已完成</span>
+              </div>
+              <div class="space-y-2">
+                ${pts.map(p => {
+                  const checked = Boolean(state.docChecklist?.[p.id]);
+                  return `
+                    <div class="flex items-center justify-between p-2 rounded-lg border ${checked ? 'bg-emerald-50 border-emerald-300 text-emerald-900' : 'bg-white border-slate-200'}">
+                      <label class="flex items-center gap-2 cursor-pointer flex-1">
+                        <input type="checkbox" ${checked ? "checked" : ""} onchange="toggleDocCheck('${p.id}')" class="w-4 h-4 accent-emerald-600" />
+                        <span class="font-bold text-sm ${checked ? 'line-through' : ''}">${getDisplayName(p)}</span>
+                      </label>
+                      <div class="flex items-center gap-1.5">
+                        <button onclick="copyCmsNote('${p.id}')" class="bg-teal-100 hover:bg-teal-200 text-teal-900 text-[11px] font-bold px-2 py-0.5 rounded">📋 複製 CMS</button>
+                        <span class="text-[10px] font-bold px-1.5 py-0.5 rounded bg-slate-100">${p.status === 'new' ? '新症' : p.isRenal ? '腎科' : '常規'}</span>
+                      </div>
+                    </div>
+                  `;
+                }).join("")}
+              </div>
+            </div>
+          `).join("") || `<div class="text-sm text-slate-400">今日暫無已編排病人。</div>`}
+        </div>
+      </div>
+    `;
+  }
+
+  function renderAdminGraduatedTab() {
+    const grads = Object.values(state.patients).filter(p => p.status === "graduated");
+    return `
+      <div class="bg-white rounded-xl p-4 shadow-sm space-y-3">
+        <h3 class="font-black text-base">🎓 畢業生檔案庫 (${grads.length} 人)</h3>
+        <div class="divide-y">
+          ${grads.map(p => `
+            <div class="py-2.5 flex items-center justify-between">
+              <div>
+                <span class="font-black text-sm">${getDisplayName(p)}</span>
+                <span class="text-xs text-slate-500 ml-2">PT: ${p.pt} · 歷史運動: ${(p.exercises || []).join(", ") || "無"}</span>
+              </div>
+              <button onclick="restoreGraduated('${p.id}')" class="bg-teal-600 text-white text-xs font-bold px-3 py-1.5 rounded">轉回替假名單</button>
+            </div>
+          `).join("") || `<div class="text-sm text-slate-400 py-4">暫無畢業生紀錄。</div>`}
+        </div>
+      </div>
+    `;
+  }
+
+  // =========================================================================
+  // 11. 視圖 3：助理簡化頁 (?view=assistant)
+  // =========================================================================
+  function renderAssistantView() {
+    const sessKey = adminSelectedSession === 1 ? "session1" : "session2";
+    const sessObj = state.todaySchedule?.[sessKey] || { slots: {}, renal: {} };
+    const availablePatients = Object.values(state.patients).filter(p => p.status !== "graduated");
+    const confIds = state.caseConference?.patientIds || [];
+
+    return `
+      <div class="space-y-4">
+        ${renderVaultControlBar()}
+
+        <div class="bg-amber-50 border-l-4 border-amber-500 p-3 rounded-r-xl text-xs text-amber-900 font-bold">
+          📋 助理工作專頁（臨床運動處方與跌倒風險評估已鎖定保護，僅開放名單編排、新症建檔、開會名單及畢業登記）
+        </div>
+
+        <div class="grid grid-cols-1 lg:grid-cols-3 gap-4">
+          <div class="lg:col-span-2 bg-white rounded-xl p-4 shadow-sm space-y-3">
+            <div class="flex items-center justify-between">
+              <h3 class="font-black text-base">1. 當天名單微調</h3>
+              <div class="flex gap-1.5">
+                <button onclick="setAdminSession(1)" class="px-3 py-1 rounded text-xs font-black ${adminSelectedSession === 1 ? 'bg-sky-600 text-white' : 'bg-slate-200'}">第一節 (藍)</button>
+                <button onclick="setAdminSession(2)" class="px-3 py-1 rounded text-xs font-black ${adminSelectedSession === 2 ? 'bg-amber-500 text-slate-950' : 'bg-slate-200'}">第二節 (橙)</button>
+              </div>
+            </div>
+            <div class="divide-y text-sm">
+              ${Array.from({ length: 15 }, (_, idx) => idx + 1).map(i => {
+                const assign = sessObj.slots?.[i];
+                const p = assign ? state.patients[assign.patientId] : null;
+                return `
+                  <div class="py-2 flex flex-wrap items-center justify-between gap-2">
+                    <div class="flex items-center gap-2">
+                      <span class="font-black px-2 py-0.5 rounded text-xs ${adminSelectedSession === 1 ? 'bg-sky-100 text-sky-800' : 'bg-amber-100 text-amber-800'}">${String(i).padStart(2, "0")}</span>
+                      ${p ? `<span class="font-bold">${getDisplayName(p)}</span>` : `
+                        <select onchange="assignPatientToSlot(${adminSelectedSession}, false, ${i}, this.value)" class="border rounded px-2 py-1 text-xs">
+                          <option value="">+ 加入病人...</option>
+                          ${availablePatients.map(c => `<option value="${c.id}">${getDisplayName(c)} (${c.status === 'sub' ? '替' : c.status === 'new' ? 'NEW' : 'Active'})</option>`).join("")}
+                        </select>
+                      `}
+                    </div>
+                    ${p ? `
+                      <div class="flex items-center gap-1.5">
+                        <button onclick="swapPatientSession(${adminSelectedSession}, false, ${i})" class="bg-indigo-100 text-indigo-800 text-xs font-bold px-2 py-1 rounded">換節</button>
+                        <button onclick="removeSlotPatient(${adminSelectedSession}, false, ${i})" class="bg-rose-100 text-rose-800 text-xs font-bold px-2 py-1 rounded">移除</button>
+                      </div>
+                    ` : ""}
+                  </div>
+                `;
+              }).join("")}
+            </div>
+          </div>
+
+          <div class="space-y-4">
+            <div class="bg-white rounded-xl p-4 shadow-sm space-y-2.5">
+              <h3 class="font-black text-base text-emerald-800">2. 建立新症檔案 (僅輸入名稱)</h3>
+              <input id="asst-new-name" type="text" placeholder="輸入新症病人姓名..." class="w-full border border-slate-300 rounded-lg px-3 py-2 text-sm" />
+              <button onclick="assistantCreateNewCase()" class="w-full bg-emerald-600 hover:bg-emerald-700 text-white font-bold py-2 rounded-lg text-sm">➕ 建立新症 (自動加密同步)</button>
+            </div>
+
+            <div class="bg-white rounded-xl p-4 shadow-sm space-y-2.5">
+              <h3 class="font-black text-base text-indigo-800">3. 下次開會名單</h3>
+              <input type="date" value="${state.caseConference?.meetingDate || ""}" onchange="setConferenceDate(this.value)" class="w-full border border-slate-300 rounded-lg px-3 py-1.5 text-sm" />
+              <div class="max-h-48 overflow-y-auto border rounded-lg p-2 space-y-1 text-xs">
+                ${availablePatients.filter(p => p.status !== "sub").map(p => `
+                  <label class="flex items-center gap-2 p-1 hover:bg-slate-50 rounded cursor-pointer">
+                    <input type="checkbox" ${confIds.includes(p.id) ? "checked" : ""} onchange="toggleConferencePatient('${p.id}')" class="accent-indigo-600" />
+                    <span class="font-bold">${getDisplayName(p)}</span>
+                  </label>
+                `).join("")}
+              </div>
+            </div>
+
+            <div class="bg-white rounded-xl p-4 shadow-sm space-y-2.5">
+              <h3 class="font-black text-base text-slate-800">4. 標記畢業同學</h3>
+              <select id="asst-grad-select" class="w-full border border-slate-300 rounded-lg px-3 py-2 text-sm">
+                <option value="">選擇今日畢業病人...</option>
+                ${availablePatients.map(p => `<option value="${p.id}">${getDisplayName(p)}</option>`).join("")}
+              </select>
+              <button onclick="assistantGraduatePatient()" class="w-full bg-slate-800 hover:bg-slate-700 text-white font-bold py-2 rounded-lg text-sm">🎓 確認畢業並移出現役名單</button>
+            </div>
+          </div>
+        </div>
+      </div>
+    `;
+  }
+
+  // =========================================================================
+  // 12. 視圖 4：固定 QR Code 掃描頁 (含時間戳計時器 + BP/手動時間入口)
+  // =========================================================================
+  function renderQrSlotView() {
+    const sessKey = qrSession === 1 ? "session1" : "session2";
+    const assign = state.todaySchedule?.[sessKey]?.slots?.[qrSlot];
+    const p = assign ? state.patients[assign.patientId] : null;
+    const isS1 = qrSession === 1;
+    const bannerClass = isS1 ? "bg-sky-700 text-white" : "bg-amber-500 text-slate-950";
+    const showBp = needsBpMonitoring(p, assign);
+
+    return `
+      <div class="max-w-lg mx-auto space-y-4">
+        <div class="${bannerClass} rounded-2xl p-4 shadow-md flex items-center justify-between">
+          <div>
+            <div class="text-xs font-black uppercase opacity-90">${isS1 ? "第一節 (09:30 - 10:40) · 藍色底紙" : "第二節 (10:50 - 11:50) · 橙色底紙"}</div>
+            <div class="text-3xl font-black mt-0.5">固定號碼：${String(qrSlot).padStart(2, "0")} 號</div>
+          </div>
+          <div class="flex gap-1 no-print">
+            <a href="?session=1&slot=${qrSlot}" class="px-2.5 py-1 rounded bg-white/20 text-xs font-bold">首節</a>
+            <a href="?session=2&slot=${qrSlot}" class="px-2.5 py-1 rounded bg-white/20 text-xs font-bold">次節</a>
+          </div>
+        </div>
+
+        ${!assign || !p ? `
+          <div class="bg-white rounded-2xl p-8 text-center shadow-sm">
+            <p class="text-lg font-black text-slate-400">此號碼位目前未編排病人</p>
+          </div>
+        ` : `
+          <div class="bg-white rounded-2xl p-4 shadow-sm border border-slate-200 space-y-3">
+            <div class="flex items-start justify-between">
+              <div>
+                <h2 class="text-2xl font-black text-slate-900">${getDisplayName(p)}</h2>
+                <p class="text-xs font-bold text-slate-500 mt-0.5">負責治療師：${p.pt || "-"} · 建議移動：${p.recommendedAid}</p>
+              </div>
+              ${renderFallRiskTriangle(p.fallRiskCount, 36)}
+            </div>
+
+            ${p.notes ? `<div class="bg-rose-50 border border-rose-300 text-rose-800 text-xs font-bold p-2.5 rounded-lg">⚠️ 臨床警示：${p.notes}</div>` : ""}
+
+            ${showBp || assign.preBp || assign.postBp ? `
+              <div class="bg-rose-50/70 border border-rose-200 rounded-xl p-2.5 flex items-center justify-between text-xs">
+                <div>
+                  <span class="font-black text-rose-900">🩺 血壓脈搏監測：</span>
+                  <span class="font-mono font-bold">Pre: ${assign.preBp || "未填"} | Post: ${assign.postBp || "未填"}</span>
+                </div>
+                <button onclick="openBpTimerModal(${qrSession}, false, ${qrSlot}, 0)" class="bg-rose-600 text-white font-bold px-2.5 py-1 rounded">填寫 BP / 改時</button>
+              </div>
+            ` : ""}
+
+            <div class="space-y-2.5 pt-1">
+              <div class="text-xs font-black text-slate-500 uppercase">今日運動項目（點擊切換狀態並同步大電視）</div>
+              ${(assign.exercises || []).map((ex, idx) => {
+                if (!ex.name) return "";
+                const btnStyle = ex.status === "done"
+                  ? "bg-emerald-600 text-white border-emerald-700"
+                  : ex.status === "active"
+                    ? "bg-amber-400 text-slate-950 border-amber-500"
+                    : "bg-slate-50 text-slate-900 border-slate-300";
+                return `
+                  <div class="w-full p-3.5 rounded-xl border-2 ${btnStyle} flex items-center justify-between transition">
+                    <div onclick="cycleExerciseStatus(${qrSession}, false, ${qrSlot}, ${idx})" class="cursor-pointer flex-1">
+                      <div class="font-black text-base">${idx + 1}. ${ex.name}</div>
+                      ${ex.isAutoFallEdu ? `<div class="text-xs font-bold opacity-85">完成後下一堂將自動移除此教學項目</div>` : ""}
+                    </div>
+                    <div class="flex items-center gap-2">
+                      <button onclick="cycleExerciseStatus(${qrSession}, false, ${qrSlot}, ${idx})" class="text-xs font-black px-2.5 py-1.5 rounded-lg bg-black/10">
+                        ${ex.status === "done" ? `✓ 完成 (${ex.durationMin || 0}m)` : ex.status === "active" ? `▶ <span class="live-ex-timer font-mono" data-started="${ex.startedAt}">${formatElapsedFromTimestamp(ex.startedAt)}</span>` : "點擊開始"}
+                      </button>
+                      <button onclick="openBpTimerModal(${qrSession}, false, ${qrSlot}, ${idx})" class="text-xs font-bold px-2 py-1.5 rounded-lg bg-black/10">⏱️</button>
+                    </div>
+                  </div>
+                `;
+              }).join("")}
+            </div>
+          </div>
+        `}
+      </div>
+    `;
+  }
+
+  // =========================================================================
+  // 13. 視圖 5：首節 & 次節 1-15 號雙色底紙 QR Code 列印專頁 (?view=qrprint)
+  // =========================================================================
+  function renderQrPrintView() {
+    return `
+      <div class="space-y-6">
+        <div class="bg-white p-4 rounded-xl shadow-sm flex items-center justify-between no-print">
+          <div>
+            <h2 class="font-black text-lg">🖨️ 首節 & 次節 1–15 號固定 QR Code 列印專頁</h2>
+            <p class="text-xs text-slate-500">「第一節」請印於藍色底紙，「第二節」請印於橙色/黃色底紙過膠使用（1–12 為常用，13–15 為備用）。</p>
+          </div>
+          <button onclick="window.print()" class="bg-slate-900 text-white font-bold px-4 py-2 rounded-lg text-sm">🖨️ 立即列印全部 30 張 QR Code</button>
+        </div>
+
+        <div class="bg-sky-50 border-2 border-sky-400 rounded-2xl p-4 print-break">
+          <h3 class="font-black text-lg text-sky-900 mb-3">第一節 (09:30 - 10:40) — 建議使用【藍色底紙】</h3>
+          <div class="grid grid-cols-3 sm:grid-cols-5 gap-3">
+            ${Array.from({ length: 15 }, (_, i) => i + 1).map(slot => `
+              <div class="bg-white border-2 border-sky-600 rounded-xl p-3 flex flex-col items-center text-center">
+                <span class="bg-sky-700 text-white text-xs font-black px-2 py-0.5 rounded mb-1.5">首節 · ${String(slot).padStart(2, "0")} 號 ${slot > 12 ? "(備)" : ""}</span>
+                <div id="qr-s1-${slot}" class="my-1"></div>
+                <span class="text-[10px] text-slate-400 font-mono mt-1">S1-${String(slot).padStart(2, "0")}</span>
+              </div>
+            `).join("")}
+          </div>
+        </div>
+
+        <div class="bg-amber-50 border-2 border-amber-400 rounded-2xl p-4">
+          <h3 class="font-black text-lg text-amber-900 mb-3">第二節 (10:50 - 11:50) — 建議使用【橙色/黃色底紙】</h3>
+          <div class="grid grid-cols-3 sm:grid-cols-5 gap-3">
+            ${Array.from({ length: 15 }, (_, i) => i + 1).map(slot => `
+              <div class="bg-white border-2 border-amber-500 rounded-xl p-3 flex flex-col items-center text-center">
+                <span class="bg-amber-500 text-slate-950 text-xs font-black px-2 py-0.5 rounded mb-1.5">次節 · ${String(slot).padStart(2, "0")} 號 ${slot > 12 ? "(備)" : ""}</span>
+                <div id="qr-s2-${slot}" class="my-1"></div>
+                <span class="text-[10px] text-slate-400 font-mono mt-1">S2-${String(slot).padStart(2, "0")}</span>
+              </div>
+            `).join("")}
+          </div>
+        </div>
+      </div>
+    `;
+  }
+
+  function hydrateQrCodes() {
+    if (currentView !== "qrprint") return;
+    const baseUrl = window.location.origin + window.location.pathname;
+    [1, 2].forEach(sess => {
+      for (let slot = 1; slot <= 15; slot++) {
+        const el = document.getElementById(`qr-s${sess}-${slot}`);
+        if (el && el.innerHTML === "") {
+          new QRCode(el, {
+            text: `${baseUrl}?session=${sess}&slot=${slot}`,
+            width: 96,
+            height: 96,
+            colorDark: sess === 1 ? "#0369a1" : "#b45309",
+            colorLight: "#ffffff"
+          });
+        }
+      }
+    });
+  }
+
+  // =========================================================================
+  // 14. 互動邏輯：局部路徑更新、單節重置、BP與手動時間、英文 CMS 複製
+  // =========================================================================
+  window.setAdminTab = (t) => { adminTab = t; render(); };
+  window.setAdminSession = (s) => { adminSelectedSession = s; render(); };
+  window.toggleShowPt = () => {
+    state.settings.showPtOnTv = !state.settings.showPtOnTv;
+    saveState({ "settings/showPtOnTv": state.settings.showPtOnTv });
+  };
+
+  window.resetSessionProgress = (sessNum) => {
+    if (!confirm(`確定只重置【第 ${sessNum} 節】的所有運動進度與計時器嗎？（另一節及病人預設運動不會受影響）`)) return;
+    const sessKey = sessNum === 1 ? "session1" : "session2";
+    const sObj = state.todaySchedule[sessKey];
+    ["slots", "renal"].forEach(gk => {
+      Object.values(sObj[gk] || {}).forEach(assign => {
+        if (!assign) return;
+        assign.awayStatus = "";
+        assign.preBp = "";
+        assign.postBp = "";
+        (assign.exercises || []).forEach(ex => {
+          ex.status = "pending";
+          ex.startedAt = null;
+          ex.durationMin = 0;
+        });
+      });
+    });
+    saveState({ [`todaySchedule/${sessKey}`]: sObj });
+  };
+
+  window.assignPatientToSlot = (sessNum, isRenal, slotIdx, pid) => {
+    if (!pid) return;
+    const p = state.patients[pid];
+    if (!p) return;
+    const sessKey = sessNum === 1 ? "session1" : "session2";
+    const groupKey = isRenal ? "renal" : "slots";
+    const assign = createSlotAssignment(p);
+    state.todaySchedule[sessKey][groupKey][slotIdx] = assign;
+    saveState({ [`todaySchedule/${sessKey}/${groupKey}/${slotIdx}`]: assign });
+  };
+
+  window.removeSlotPatient = (sessNum, isRenal, slotIdx) => {
+    const sessKey = sessNum === 1 ? "session1" : "session2";
+    const groupKey = isRenal ? "renal" : "slots";
+    state.todaySchedule[sessKey][groupKey][slotIdx] = null;
+    saveState({ [`todaySchedule/${sessKey}/${groupKey}/${slotIdx}`]: null });
+  };
+
+  window.swapPatientSession = (sessNum, isRenal, slotIdx) => {
+    const fromKey = sessNum === 1 ? "session1" : "session2";
+    const toKey = sessNum === 1 ? "session2" : "session1";
+    const groupKey = isRenal ? "renal" : "slots";
+    const maxSlots = isRenal ? 2 : 15;
+    const moving = state.todaySchedule[fromKey][groupKey][slotIdx];
+    if (!moving) return;
+
+    let targetIdx = null;
+    for (let i = 1; i <= maxSlots; i++) {
+      if (!state.todaySchedule[toKey][groupKey][i]) {
+        targetIdx = i;
+        break;
+      }
+    }
+    if (!targetIdx) return alert("目標節數已滿，無法自動換節！");
+    state.todaySchedule[toKey][groupKey][targetIdx] = moving;
+    state.todaySchedule[fromKey][groupKey][slotIdx] = null;
+    saveState({
+      [`todaySchedule/${toKey}/${groupKey}/${targetIdx}`]: moving,
+      [`todaySchedule/${fromKey}/${groupKey}/${slotIdx}`]: null
+    });
+  };
+
+  window.setSlotAwayStatus = (sessNum, isRenal, slotIdx, val) => {
+    const sessKey = sessNum === 1 ? "session1" : "session2";
+    const groupKey = isRenal ? "renal" : "slots";
+    if (state.todaySchedule[sessKey][groupKey][slotIdx]) {
+      state.todaySchedule[sessKey][groupKey][slotIdx].awayStatus = val;
+      saveState({ [`todaySchedule/${sessKey}/${groupKey}/${slotIdx}/awayStatus`]: val });
+    }
+  };
+
+  window.cycleExerciseStatus = (sessNum, isRenal, slotIdx, exIdx) => {
+    const sessKey = sessNum === 1 ? "session1" : "session2";
+    const groupKey = isRenal ? "renal" : "slots";
+    const assign = state.todaySchedule?.[sessKey]?.[groupKey]?.[slotIdx];
+    if (!assign) return;
+    const ex = assign.exercises[exIdx];
+    if (!ex || !ex.name) return;
+
+    const updates = {};
+    if (ex.status === "pending") {
+      ex.status = "active";
+      ex.startedAt = Date.now();
+    } else if (ex.status === "active") {
+      ex.status = "done";
+      ex.durationMin = ex.startedAt ? Math.max(1, Math.round((Date.now() - ex.startedAt) / 60000)) : 10;
+      ex.startedAt = null;
+      if (ex.isAutoFallEdu && state.patients[assign.patientId]) {
+        state.patients[assign.patientId].fallEduCompleted = true;
+        updates[`patients/${assign.patientId}/fallEduCompleted`] = true;
+      }
+    } else {
+      ex.status = "pending";
+      ex.startedAt = null;
+      ex.durationMin = 0;
+    }
+
+    updates[`todaySchedule/${sessKey}/${groupKey}/${slotIdx}/exercises/${exIdx}`] = ex;
+    saveState(updates);
+  };
+
+  // BP/P 記錄與手動時間修改彈窗
+  window.openBpTimerModal = (sessNum, isRenal, slotIdx, exIdx) => {
+    const sessKey = sessNum === 1 ? "session1" : "session2";
+    const groupKey = isRenal ? "renal" : "slots";
+    const assign = state.todaySchedule?.[sessKey]?.[groupKey]?.[slotIdx];
+    if (!assign) return;
+    const p = state.patients[assign.patientId];
+    const ex = assign.exercises?.[exIdx];
+    const currentMin = ex?.status === "active" && ex.startedAt
+      ? Math.floor((Date.now() - ex.startedAt) / 60000)
+      : (ex?.durationMin || 0);
+
+    const modal = document.getElementById("modal-box");
+    const backdrop = document.getElementById("modal-backdrop");
+    modal.innerHTML = `
+      <div class="space-y-4">
+        <div class="flex justify-between items-center border-b pb-2">
+          <h3 class="font-black text-base">🩺 血壓脈搏 (BP/P) 與手動時間調整：${getDisplayName(p)}</h3>
+          <button onclick="closeModal()" class="text-slate-400 font-black text-xl">✕</button>
+        </div>
+        <div class="grid grid-cols-2 gap-3 text-xs">
+          <div>
+            <label class="font-bold block mb-1">運動前 Pre BP / Pulse：</label>
+            <input id="modal-pre-bp" value="${assign.preBp || ""}" placeholder="例如 128/76, P72" class="w-full border rounded px-2.5 py-2" />
+          </div>
+          <div>
+            <label class="font-bold block mb-1">運動後 Post BP / Pulse：</label>
+            <input id="modal-post-bp" value="${assign.postBp || ""}" placeholder="例如 134/80, P78" class="w-full border rounded px-2.5 py-2" />
+          </div>
+        </div>
+        ${ex && ex.name ? `
+          <div class="bg-slate-50 p-3 rounded-lg border text-xs space-y-1.5">
+            <div class="font-bold">調整項目【${ex.name}】經過／完成分鐘數：</div>
+            <input id="modal-ex-min" type="number" min="0" max="120" value="${currentMin}" class="border rounded px-3 py-1.5 w-32 font-mono font-bold" /> 分鐘
+          </div>
+        ` : ""}
+        <div class="flex justify-end gap-2 pt-2 border-t">
+          <button onclick="closeModal()" class="px-4 py-2 rounded bg-slate-200 text-xs font-bold">取消</button>
+          <button onclick="saveBpAndManualTime(${sessNum}, ${isRenal}, ${slotIdx}, ${exIdx})" class="px-4 py-2 rounded bg-teal-600 text-white text-xs font-bold">💾 儲存並同步</button>
+        </div>
+      </div>
+    `;
+    backdrop.classList.remove("hidden");
+    backdrop.classList.add("flex");
+  };
+
+  window.saveBpAndManualTime = (sessNum, isRenal, slotIdx, exIdx) => {
+    const sessKey = sessNum === 1 ? "session1" : "session2";
+    const groupKey = isRenal ? "renal" : "slots";
+    const assign = state.todaySchedule?.[sessKey]?.[groupKey]?.[slotIdx];
+    if (!assign) return;
+
+    assign.preBp = document.getElementById("modal-pre-bp").value.trim();
+    assign.postBp = document.getElementById("modal-post-bp").value.trim();
+
+    const minInput = document.getElementById("modal-ex-min");
+    const ex = assign.exercises?.[exIdx];
+    if (minInput && ex && ex.name) {
+      const mins = Math.max(0, parseInt(minInput.value || "0", 10));
+      if (ex.status === "active") {
+        ex.startedAt = Date.now() - (mins * 60 * 1000);
+      } else if (ex.status === "done") {
+        ex.durationMin = mins;
+      }
+    }
+
+    closeModal();
+    saveState({ [`todaySchedule/${sessKey}/${groupKey}/${slotIdx}`]: assign });
+  };
+
+  // 一鍵複製英文 CMS Documentation 草稿 (字眼可按需要自行修改)
+  window.copyCmsNote = (pid) => {
+    const p = state.patients[pid];
+    if (!p) return;
+    let foundAssign = null;
+    ["session1", "session2"].forEach(sk => {
+      Object.values(state.todaySchedule?.[sk]?.slots || {}).forEach(a => { if (a?.patientId === pid) foundAssign = a; });
+      Object.values(state.todaySchedule?.[sk]?.renal || {}).forEach(a => { if (a?.patientId === pid) foundAssign = a; });
+    });
+
+    const doneEx = (foundAssign?.exercises || [])
+      .filter(e => e.name && !e.isAutoFallEdu)
+      .map(e => `${e.name}${e.durationMin ? ` (${e.durationMin} mins)` : ""}`)
+      .join(", ");
+    const hadFallEdu = (foundAssign?.exercises || []).some(e => e.isAutoFallEdu && e.status === "done");
+    const bpText = (foundAssign?.preBp || foundAssign?.postBp)
+      ? `Pre-ex BP/P: ${foundAssign.preBp || "N/A"}; Post-ex BP/P: ${foundAssign.postBp || "N/A"}. `
+      : "";
+
+    // --- 可自行修改以下 CMS 範本字眼 ---
+    const cmsTemplate = [
+      `DRC Physiotherapy Training (${state.todaySchedule?.date || ""}):`,
+      `Patient attended DRC session. Recommended mobility: ${p.recommendedAid || "as assessed"}.`,
+      doneEx ? `Exercises performed: ${doneEx}.` : "",
+      bpText,
+      hadFallEdu ? "Fall prevention education reinforced via HA Go." : "",
+      p.fallRiskCount > 0 ? "Fall precautions maintained with close supervision." : "",
+      "Tolerated well without adverse event. Continue current rehab program."
+    ].filter(Boolean).join(" ");
+
+    navigator.clipboard.writeText(cmsTemplate).then(() => {
+      alert(`📋 已複製英文 CMS 草稿至剪貼簿：\n\n${cmsTemplate}`);
+    });
+  };
+
+  window.toggleDocCheck = (pid) => {
+    if (!state.docChecklist) state.docChecklist = {};
+    state.docChecklist[pid] = !state.docChecklist[pid];
+    const updates = { [`docChecklist/${pid}`]: state.docChecklist[pid] };
+    if (state.docChecklist[pid] && state.patients[pid]?.status === "new") {
+      state.patients[pid].status = "active";
+      updates[`patients/${pid}/status`] = "active";
+    }
+    saveState(updates);
+  };
+
+  window.restoreGraduated = (pid) => {
+    if (state.patients[pid]) {
+      state.patients[pid].status = "sub";
+      saveState({ [`patients/${pid}/status`]: "sub" });
+    }
+  };
+
+  window.applyDayDefaultsToToday = (dow) => {
+    const cands = Object.values(state.patients).filter(p => (p.status === "active" || p.status === "new") && (p.days || []).includes(dow));
+    const regularCands = cands.filter(p => !p.isRenal);
+    const renalCands = cands.filter(p => p.isRenal);
+
+    const buildSession = (list, rList) => {
+      const slots = {};
+      for (let i = 1; i <= 15; i++) slots[i] = list[i - 1] ? createSlotAssignment(list[i - 1]) : null;
+      const renal = {};
+      for (let r = 1; r <= 2; r++) renal[r] = rList[r - 1] ? createSlotAssignment(rList[r - 1]) : null;
+      return { slots, renal };
+    };
+
+    state.todaySchedule = {
+      date: new Date().toISOString().split("T")[0],
+      session1: buildSession(regularCands.slice(0, 10), renalCands.slice(0, 1)),
+      session2: buildSession(regularCands.slice(10, 20), renalCands.slice(1, 2))
+    };
+    adminTab = "today";
+    saveState({ todaySchedule: state.todaySchedule });
+  };
+
+  // 全庫備份與還原
+  window.exportFullBackup = () => {
+    const blob = new Blob([JSON.stringify(state, null, 2)], { type: "application/json" });
+    const a = document.createElement("a");
+    a.href = URL.createObjectURL(blob);
+    a.download = `TWH_DRC_FULL_BACKUP_${new Date().toISOString().split("T")[0]}.json`;
+    a.click();
+  };
+
+  window.importFullBackup = (e) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    const reader = new FileReader();
+    reader.onload = (ev) => {
+      try {
+        const parsed = JSON.parse(ev.target.result);
+        if (!parsed.patients) throw new Error("無效備份檔");
+        if (!confirm("⚠️ 確定要從此備份檔還原整個系統資料嗎？")) return;
+        state = normalizeCloudState(parsed);
+        saveState();
+        alert("✅ 系統已從備份檔還原！");
+      } catch (err) {
+        alert("備份檔格式錯誤：" + err.message);
+      }
+    };
+    reader.readAsText(file);
+  };
+
+  // 助理與加密同步功能
+  window.assistantCreateNewCase = async () => {
+    const input = document.getElementById("asst-new-name");
+    const rawName = (input?.value || "").trim();
+    if (!rawName) return alert("請輸入新症名稱");
+    const nextNum = Object.keys(state.patients).length + 1;
+    const id = "DRC-" + String(nextNum).padStart(3, "0");
+    localNameMap[id] = rawName;
+    localStorage.setItem(USB_MAP_STORAGE_KEY, JSON.stringify(localNameMap));
+
+    const newPatientObj = {
+      id,
+      maskedName: maskPatientName(rawName),
+      status: "new",
+      days: [],
+      isRenal: false,
+      pt: "待分配",
+      side: "待評",
+      recommendedAid: "待收症評估",
+      fallRiskCount: 0,
+      fallEduCompleted: false,
+      smartRehab: false,
+      reviewDate: "",
+      finalDate: "",
+      reviewDone: false,
+      finalDone: false,
+      exercises: [],
+      notes: "新症待評估"
+    };
+    state.patients[id] = newPatientObj;
+    input.value = "";
+    await autoSyncEncryptedVault();
+    saveState({
+      [`patients/${id}`]: newPatientObj,
+      ...(state.encryptedNameVault ? { encryptedNameVault: state.encryptedNameVault } : {})
+    });
+    alert(`已建立新症：${rawName} (雲端代號: ${id})。`);
+  };
+
+  window.setConferenceDate = (d) => {
+    state.caseConference.meetingDate = d;
+    saveState({ "caseConference/meetingDate": d });
+  };
+
+  window.toggleConferencePatient = (pid) => {
+    const arr = state.caseConference.patientIds || [];
+    const idx = arr.indexOf(pid);
+    if (idx >= 0) arr.splice(idx, 1);
+    else arr.push(pid);
+    state.caseConference.patientIds = arr;
+    saveState({ "caseConference/patientIds": arr });
+  };
+
+  window.assistantGraduatePatient = () => {
+    const pid = document.getElementById("asst-grad-select")?.value;
+    if (!pid || !state.patients[pid]) return;
+    state.patients[pid].status = "graduated";
+    saveState({ [`patients/${pid}/status`]: "graduated" });
+    alert("已標記為畢業並移出現役名單！");
+  };
+
+  window.exportUsbNameMap = () => {
+    const blob = new Blob([JSON.stringify(localNameMap, null, 2)], { type: "application/json" });
+    const a = document.createElement("a");
+    a.href = URL.createObjectURL(blob);
+    a.download = `drc_name_map_backup_${new Date().toISOString().split("T")[0]}.json`;
+    a.click();
+  };
+
+  window.importUsbNameMap = (e) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    const reader = new FileReader();
+    reader.onload = async (ev) => {
+      try {
+        const parsed = JSON.parse(ev.target.result);
+        localNameMap = { ...localNameMap, ...parsed };
+        localStorage.setItem(USB_MAP_STORAGE_KEY, JSON.stringify(localNameMap));
+        await autoSyncEncryptedVault();
+        saveState(state.encryptedNameVault ? { encryptedNameVault: state.encryptedNameVault } : null);
+        alert(`成功載入並同步 ${Object.keys(parsed).length} 筆全名對照！`);
+      } catch (err) {
+        alert("檔案格式錯誤，請選擇正確的 JSON 對照表。");
+      }
+    };
+    reader.readAsText(file);
+  };
+
+  // =========================================================================
+  // 15. 治療師編輯與部門 Fall Prevention Guideline 評估彈窗
+  // =========================================================================
+  const FALL_GUIDELINE_ITEMS = [
+    "過去 6 個月內曾有跌倒紀錄 (< 6 months fall history)",
+    "Berg Balance Scale (BBS) 總分 < 45 分",
+    "步態或平衡功能明顯受損 (MFAC / Balance / Gait impairment)",
+    "下肢肌力不足或功能性活動能力欠佳",
+    "痛症、眩暈 / 前庭功能或本體感覺障礙",
+    "鞋履、衣物不合身或助行器使用不當",
+    "服用增跌風險藥物 (FRIDs) 或視力/聽力障礙",
+    "* 姿勢性低血壓 (Postural hypotension - 需通知姑娘加三角貼)",
+    "* 高危行為 / 專注力欠佳 (Risky behaviour - 需通知姑娘加三角貼)"
+  ];
+
+  window.openNewPatientModal = () => {
+    const modal = document.getElementById("modal-box");
+    const backdrop = document.getElementById("modal-backdrop");
+    modal.innerHTML = `
+      <div class="space-y-4">
+        <div class="flex justify-between items-center border-b pb-2">
+          <h3 class="font-black text-lg">➕ 新增病人檔案</h3>
+          <button onclick="closeModal()" class="text-slate-400 font-black text-xl">✕</button>
+        </div>
+        <div class="space-y-3 text-xs">
+          <div>
+            <label class="font-bold block mb-1">病人全名：</label>
+            <input id="new-pt-fullname" type="text" placeholder="輸入病人姓名..." class="w-full border rounded px-3 py-2 text-sm" />
+          </div>
+          <div class="grid grid-cols-2 gap-2">
+            <div>
+              <label class="font-bold block mb-1">負責 PT：</label>
+              <input id="new-pt-therapist" type="text" value="梁" class="w-full border rounded px-2 py-1.5" />
+            </div>
+            <div>
+              <label class="font-bold block mb-1">初始狀態：</label>
+              <select id="new-pt-status" class="w-full border rounded px-2 py-1.5">
+                <option value="new">NEW (新症收症評估)</option>
+                <option value="active">Active (常規)</option>
+                <option value="sub">替 (替假名單)</option>
+              </select>
+            </div>
+          </div>
+        </div>
+        <div class="flex justify-end gap-2 pt-2 border-t">
+          <button onclick="closeModal()" class="px-4 py-2 rounded-lg bg-slate-200 text-xs font-bold">取消</button>
+          <button onclick="confirmCreatePatient()" class="px-4 py-2 rounded-lg bg-teal-600 text-white text-xs font-bold">💾 建立並儲存</button>
+        </div>
+      </div>
+    `;
+    backdrop.classList.remove("hidden");
+    backdrop.classList.add("flex");
+  };
+
+  window.confirmCreatePatient = async () => {
+    const rawName = (document.getElementById("new-pt-fullname")?.value || "").trim();
+    if (!rawName) return alert("請輸入病人姓名！");
+    const nextNum = Object.keys(state.patients).length + 1;
+    const id = "DRC-" + String(nextNum).padStart(3, "0");
+    localNameMap[id] = rawName;
+    localStorage.setItem(USB_MAP_STORAGE_KEY, JSON.stringify(localNameMap));
+
+    const newObj = {
+      id,
+      maskedName: maskPatientName(rawName),
+      status: document.getElementById("new-pt-status").value,
+      days: [],
+      isRenal: false,
+      pt: document.getElementById("new-pt-therapist").value.trim(),
+      side: "待評",
+      recommendedAid: "待評估",
+      fallRiskCount: 0,
+      fallEduCompleted: false,
+      smartRehab: false,
+      reviewDate: "",
+      finalDate: "",
+      reviewDone: false,
+      finalDone: false,
+      exercises: [],
+      notes: ""
+    };
+    state.patients[id] = newObj;
+    await autoSyncEncryptedVault();
+    closeModal();
+    saveState({
+      [`patients/${id}`]: newObj,
+      ...(state.encryptedNameVault ? { encryptedNameVault: state.encryptedNameVault } : {})
+    });
+  };
+
+  window.openPatientEditModal = (pid) => {
+    const p = state.patients[pid];
+    if (!p) return;
+    const isUnlocked = Boolean(sessionStorage.getItem(SESSION_PWD_KEY)) || !state?.encryptedNameVault?.ciphertext;
+    const currentFullName = localNameMap[p.id] || "";
+    const allEx = Object.values(state.exerciseLibrary).flat();
+    const modal = document.getElementById("modal-box");
+    const backdrop = document.getElementById("modal-backdrop");
+
+    modal.innerHTML = `
+      <div class="space-y-4">
+        <div class="flex justify-between items-center border-b pb-2">
+          <h3 class="font-black text-lg">🩺 臨床評估與運動設定：${getDisplayName(p)} <span class="text-xs text-slate-400">(${p.id})</span></h3>
+          <button onclick="closeModal()" class="text-slate-400 font-black text-xl">✕</button>
+        </div>
+
+        ${isUnlocked ? `
+          <div class="bg-emerald-50 border border-emerald-200 rounded-lg p-2.5 text-xs">
+            <label class="font-bold text-emerald-900 block mb-1">🔓 本機全名 (儲存時自動更新遮罩名並 AES-256 加密上雲)：</label>
+            <input id="edit-fullname" value="${currentFullName}" class="w-full border border-emerald-300 rounded px-2.5 py-1.5 font-bold bg-white" />
+          </div>
+        ` : ""}
+
+        <div class="grid grid-cols-2 sm:grid-cols-4 gap-2 text-xs">
+          <div>
+            <label class="font-bold block mb-1">負責 PT</label>
+            <input id="edit-pt" value="${p.pt || ""}" class="w-full border rounded px-2 py-1.5" />
+          </div>
+          <div>
+            <label class="font-bold block mb-1">病人狀態</label>
+            <select id="edit-status" class="w-full border rounded px-2 py-1.5">
+              <option value="new" ${p.status === "new" ? "selected" : ""}>NEW (新症)</option>
+              <option value="active" ${p.status === "active" ? "selected" : ""}>Active (常規)</option>
+              <option value="sub" ${p.status === "sub" ? "selected" : ""}>替 (替假)</option>
+              <option value="graduated" ${p.status === "graduated" ? "selected" : ""}>畢業</option>
+            </select>
+          </div>
+          <div>
+            <label class="font-bold block mb-1">建議扶行方式 (非強制)</label>
+            <input id="edit-aid" value="${p.recommendedAid || ""}" class="w-full border rounded px-2 py-1.5" />
+          </div>
+          <div>
+            <label class="font-bold block mb-1">腎科病人</label>
+            <select id="edit-renal" class="w-full border rounded px-2 py-1.5">
+              <option value="false" ${!p.isRenal ? "selected" : ""}>否</option>
+              <option value="true" ${p.isRenal ? "selected" : ""}>是 (Renal)</option>
+            </select>
+          </div>
+        </div>
+
+        <div class="bg-slate-50 p-3 rounded-xl border space-y-2 text-xs">
+          <label class="flex items-center gap-1.5 font-black text-cyan-800 cursor-pointer">
+            <input id="edit-sr" type="checkbox" ${p.smartRehab ? "checked" : ""} class="accent-cyan-600 w-4 h-4" />
+            <span>啟用 Smart Rehab 標記</span>
+          </label>
+          <div class="grid grid-cols-1 sm:grid-cols-2 gap-3 pt-1">
+            <div class="flex items-center gap-2">
+              <span class="font-bold">預計 Review：</span>
+              <input id="edit-rev-date" type="date" value="${p.reviewDate || ""}" class="border rounded px-2 py-1" />
+              <label class="flex items-center gap-1"><input id="edit-rev-done" type="checkbox" ${p.reviewDone ? "checked" : ""} /> 完成</label>
+            </div>
+            <div class="flex items-center gap-2">
+              <span class="font-bold">預計 Final：</span>
+              <input id="edit-fin-date" type="date" value="${p.finalDate || ""}" class="border rounded px-2 py-1" />
+              <label class="flex items-center gap-1"><input id="edit-fin-done" type="checkbox" ${p.finalDone ? "checked" : ""} /> 完成</label>
+            </div>
+          </div>
+        </div>
+
+        <div class="bg-red-50/70 border border-red-200 rounded-xl p-3 space-y-2">
+          <div class="flex items-center justify-between">
+            <span class="font-black text-xs text-red-900">⚠️ 部門 Fall Prevention Guideline 跌倒風險評估 (每多 1 項「是」，三角外圈 +1)</span>
+            <span id="fall-preview-area">${renderFallRiskTriangle(p.fallRiskCount, 28)}</span>
+          </div>
+          <div class="grid grid-cols-1 gap-1 text-xs max-h-40 overflow-y-auto bg-white p-2 rounded border">
+            ${FALL_GUIDELINE_ITEMS.map((item, idx) => `
+              <label class="flex items-center gap-2 py-0.5 cursor-pointer">
+                <input type="checkbox" class="fall-chk accent-red-600" ${idx < p.fallRiskCount ? "checked" : ""} onchange="updateFallPreview()" />
+                <span>${item}</span>
+              </label>
+            `).join("")}
+          </div>
+        </div>
+
+        <div class="space-y-2 text-xs">
+          <label class="font-black block">常規 4 個運動處方：</label>
+          <div class="grid grid-cols-2 gap-2">
+            ${[0,1,2,3].map(i => `
+              <select id="edit-ex-${i}" class="border rounded px-2 py-1.5 bg-white">
+                <option value="">-- 無 --</option>
+                ${allEx.map(ex => `<option value="${ex}" ${(p.exercises?.[i] === ex) ? "selected" : ""}>${ex}</option>`).join("")}
+              </select>
+            `).join("")}
+          </div>
+        </div>
+
+        <div>
+          <label class="font-bold text-xs block mb-1">臨床注意事項 / 備註：</label>
+          <input id="edit-notes" value="${p.notes || ""}" class="w-full border rounded px-2 py-1.5 text-xs" />
+        </div>
+
+        <div class="flex justify-end gap-2 pt-2 border-t">
+          <button onclick="closeModal()" class="px-4 py-2 rounded-lg bg-slate-200 text-xs font-bold">取消</button>
+          <button onclick="savePatientEdit('${p.id}')" class="px-4 py-2 rounded-lg bg-teal-600 text-white text-xs font-bold">💾 儲存設定並加密同步</button>
+        </div>
+      </div>
+    `;
+    backdrop.classList.remove("hidden");
+    backdrop.classList.add("flex");
+  };
+
+  window.updateFallPreview = () => {
+    const count = document.querySelectorAll(".fall-chk:checked").length;
+    const el = document.getElementById("fall-preview-area");
+    if (el) el.innerHTML = renderFallRiskTriangle(count, 28) || '<span class="text-xs text-slate-400">0 項 (無三角)</span>';
+  };
+
+  window.savePatientEdit = async (pid) => {
+    const p = state.patients[pid];
+    if (!p) return;
+    const prevRisk = p.fallRiskCount || 0;
+    const newRisk = document.querySelectorAll(".fall-chk:checked").length;
+
+    const fullNameEl = document.getElementById("edit-fullname");
+    if (fullNameEl && fullNameEl.value.trim()) {
+      const updatedFull = fullNameEl.value.trim();
+      localNameMap[pid] = updatedFull;
+      localStorage.setItem(USB_MAP_STORAGE_KEY, JSON.stringify(localNameMap));
+      p.maskedName = maskPatientName(updatedFull);
+    }
+
+    p.pt = document.getElementById("edit-pt").value.trim();
+    p.status = document.getElementById("edit-status").value;
+    p.recommendedAid = document.getElementById("edit-aid").value.trim();
+    p.isRenal = document.getElementById("edit-renal").value === "true";
+    p.smartRehab = document.getElementById("edit-sr").checked;
+    p.reviewDate = document.getElementById("edit-rev-date").value;
+    p.reviewDone = document.getElementById("edit-rev-done").checked;
+    p.finalDate = document.getElementById("edit-fin-date").value;
+    p.finalDone = document.getElementById("edit-fin-done").checked;
+    p.fallRiskCount = newRisk;
+    p.notes = document.getElementById("edit-notes").value.trim();
+    p.exercises = [0,1,2,3].map(i => document.getElementById(`edit-ex-${i}`).value).filter(Boolean);
+
+    if (prevRisk === 0 && newRisk > 0) p.fallEduCompleted = false;
+
+    await autoSyncEncryptedVault();
+    closeModal();
+    saveState({
+      [`patients/${pid}`]: p,
+      ...(state.encryptedNameVault ? { encryptedNameVault: state.encryptedNameVault } : {})
+    });
+  };
+
+  window.openNewExerciseModal = () => {
+    const cats = Object.keys(state.exerciseLibrary);
+    const modal = document.getElementById("modal-box");
+    const backdrop = document.getElementById("modal-backdrop");
+    modal.innerHTML = `
+      <div class="space-y-4">
+        <h3 class="font-black text-base">➕ 新增運動項目至系統運動庫</h3>
+        <div class="space-y-2 text-xs">
+          <label class="font-bold block">選擇分類：</label>
+          <select id="new-ex-cat" class="w-full border rounded px-3 py-2">
+            ${cats.map(c => `<option value="${c}">${c}</option>`).join("")}
+          </select>
+          <label class="font-bold block">新運動名稱：</label>
+          <input id="new-ex-name" type="text" placeholder="例如：MOTO 阻力5 / 平衡墊單腳企" class="w-full border rounded px-3 py-2" />
+        </div>
+        <div class="flex justify-end gap-2">
+          <button onclick="closeModal()" class="px-4 py-2 rounded bg-slate-200 text-xs font-bold">取消</button>
+          <button onclick="confirmAddExercise()" class="px-4 py-2 rounded bg-teal-600 text-white text-xs font-bold">確認新增</button>
+        </div>
+      </div>
+    `;
+    backdrop.classList.remove("hidden");
+    backdrop.classList.add("flex");
+  };
+
+  window.confirmAddExercise = () => {
+    const cat = document.getElementById("new-ex-cat").value;
+    const name = document.getElementById("new-ex-name").value.trim();
+    if (!name) return;
+    if (!state.exerciseLibrary[cat].includes(name)) state.exerciseLibrary[cat].push(name);
+    closeModal();
+    saveState({ [`exerciseLibrary/${cat}`]: state.exerciseLibrary[cat] });
+  };
+
+  window.openMorningPopup = () => {
+    const modal = document.getElementById("modal-box");
+    const backdrop = document.getElementById("modal-backdrop");
+    modal.innerHTML = `
+      <div class="space-y-3">
+        <h3 class="font-black text-lg text-teal-800">☀️ 今日預設名單確認 (${state.todaySchedule?.date || ""})</h3>
+        <p class="text-xs text-slate-600">確認無誤後按下方按鈕即可關閉視窗並同步大電視。</p>
+        <div class="grid grid-cols-2 gap-3 text-xs max-h-72 overflow-y-auto">
+          <div class="bg-sky-50 p-2.5 rounded-lg border border-sky-200">
+            <div class="font-black text-sky-900 mb-1">第一節 (09:30-10:40)</div>
+            ${Object.entries(state.todaySchedule?.session1?.slots || {}).filter(([,v]) => v).map(([k, v]) => `<div>${k}. ${getDisplayName(state.patients[v.patientId])}</div>`).join("")}
+          </div>
+          <div class="bg-amber-50 p-2.5 rounded-lg border border-amber-200">
+            <div class="font-black text-amber-900 mb-1">第二節 (10:50-11:50)</div>
+            ${Object.entries(state.todaySchedule?.session2?.slots || {}).filter(([,v]) => v).map(([k, v]) => `<div>${k}. ${getDisplayName(state.patients[v.patientId])}</div>`).join("")}
+          </div>
+        </div>
+        <div class="flex justify-end pt-2">
+          <button onclick="confirmMorningSchedule()" class="bg-teal-600 text-white font-bold px-4 py-2 rounded-lg text-xs">✓ 確認今日名單並關閉</button>
+        </div>
+      </div>
+    `;
+    backdrop.classList.remove("hidden");
+    backdrop.classList.add("flex");
+  };
+
+  window.confirmMorningSchedule = () => {
+    const today = state.todaySchedule?.date || new Date().toISOString().split("T")[0];
+    state.settings.lastConfirmedDate = today;
+    closeModal();
+    saveState({ "settings/lastConfirmedDate": today });
+  };
+
+  window.closeModal = () => {
+    const backdrop = document.getElementById("modal-backdrop");
+    backdrop.classList.add("hidden");
+    backdrop.classList.remove("flex");
+  };
+
+  // =========================================================================
+  // 16. 主渲染引擎與無寫入衝突即時時鐘 (純 DOM 更新計時器)
+  // =========================================================================
+  function render() {
+    updateNavHighlight();
+    const root = document.getElementById("app-root");
+    if (!root) return;
+
+    if (currentView === "tv") root.innerHTML = renderTvView();
+    else if (currentView === "admin") root.innerHTML = renderAdminView();
+    else if (currentView === "assistant") root.innerHTML = renderAssistantView();
+    else if (currentView === "qr") root.innerHTML = renderQrSlotView();
+    else if (currentView === "qrprint") {
+      root.innerHTML = renderQrPrintView();
+      hydrateQrCodes();
+    }
+  }
+
+  setInterval(() => {
+    const clk = document.getElementById("live-clock");
+    if (clk) clk.textContent = new Date().toLocaleTimeString("zh-HK", { hour12: false });
+
+    document.querySelectorAll(".live-ex-timer").forEach(el => {
+      const started = parseInt(el.getAttribute("data-started"), 10);
+      if (started) el.textContent = formatElapsedFromTimestamp(started);
+    });
+  }, 1000);
+
+  render();
+</script>
+</body>
+</html>
