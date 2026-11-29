@@ -119,7 +119,27 @@
   }
 
   // =========================================================================
-  // 2. 運動、電療與痛症控制項目庫 (follow gym-board 結構：名稱、組別、分鐘、英文描述)
+  // 2. 狀態與視圖變數前置宣告（避免 TDZ 錯誤，全檔唯一宣告）
+  // =========================================================================
+  const LOCAL_STATE_KEY = "TWH_DRC_SYSTEM_STATE_V6";
+  const USB_MAP_STORAGE_KEY = "TWH_DRC_LOCAL_NAME_MAP_V2";
+  const SESSION_PWD_KEY = "TWH_DRC_SESSION_MASTER_PWD";
+  const SIMPLE_LOCK_SESSION_KEY = "TWH_DRC_SIMPLE_PAGE_UNLOCKED";
+  const EXPECTED_PASSCODE = "25898293";
+
+  const urlParams = new URLSearchParams(window.location.search);
+  let currentView = urlParams.get("view") || (urlParams.get("slot") ? "qr" : "tv");
+  let qrSession = parseInt(urlParams.get("session") || "1", 10);
+  let qrSlot = parseInt(urlParams.get("slot") || "1", 10);
+  let adminSelectedSession = 1;
+  let adminTab = "today";
+  let libCollapsedState = {};
+
+  let localNameMap = JSON.parse(localStorage.getItem(USB_MAP_STORAGE_KEY) || "{}");
+  let state = null;
+
+  // =========================================================================
+  // 3. 運動、電療與痛症控制項目庫 (follow gym-board 結構)
   // =========================================================================
   function createDefaultExerciseLibrary() {
     const rawCats = {
@@ -262,22 +282,23 @@
   }
 
   function getExerciseMeta(exName) {
-  const fallbackMin = (typeof state !== "undefined" && state?.settings?.defaultCountdownMin) ? state.settings.defaultCountdownMin : 15;
-  if (!exName) return { name: "", desc: "as prescribed", min: fallbackMin, category: "一般" };
-  const lib = (typeof state !== "undefined" && state?.exerciseLibrary) ? state.exerciseLibrary : createDefaultExerciseLibrary();
-  for (const [cat, items] of Object.entries(lib)) {
-    const found = (items || []).find(item => (typeof item === "string" ? item : item.name) === exName);
-    if (found) {
-      if (typeof found === "string") return { name: found, desc: found, min: fallbackMin, category: cat };
-      return { name: found.name, desc: found.desc || found.name, min: found.min || fallbackMin, category: cat };
+    const fallbackMin = (state && state.settings && state.settings.defaultCountdownMin) ? state.settings.defaultCountdownMin : 15;
+    if (!exName) return { name: "", desc: "as prescribed", min: fallbackMin, category: "一般" };
+    const lib = (state && state.exerciseLibrary) ? state.exerciseLibrary : createDefaultExerciseLibrary();
+    for (const [cat, items] of Object.entries(lib)) {
+      const found = (items || []).find(item => (typeof item === "string" ? item : item.name) === exName);
+      if (found) {
+        if (typeof found === "string") return { name: found, desc: found, min: fallbackMin, category: cat };
+        return { name: found.name, desc: found.desc || found.name, min: found.min || fallbackMin, category: cat };
+      }
     }
+    return { name: exName, desc: exName, min: fallbackMin, category: "自訂" };
   }
-  return { name: exName, desc: exName, min: fallbackMin, category: "自訂" };
-}
 
   function getAllExerciseOptions() {
     const names = [];
-    Object.values(state.exerciseLibrary || {}).forEach(items => {
+    const lib = (state && state.exerciseLibrary) ? state.exerciseLibrary : createDefaultExerciseLibrary();
+    Object.values(lib).forEach(items => {
       (items || []).forEach(item => {
         const n = typeof item === "string" ? item : item.name;
         if (n && !names.includes(n)) names.push(n);
@@ -287,15 +308,8 @@
   }
 
   // =========================================================================
-  // 3. 端對端零知識密碼加密引擎 (預加密保險庫 - 原始碼零真實全名)
+  // 4. 端對端零知識密碼加密引擎 (預加密保險庫 - 原始碼零真實全名)
   // =========================================================================
-  const USB_MAP_STORAGE_KEY = "TWH_DRC_LOCAL_NAME_MAP_V2";
-  const SESSION_PWD_KEY = "TWH_DRC_SESSION_MASTER_PWD";
-  const SIMPLE_LOCK_SESSION_KEY = "TWH_DRC_SIMPLE_PAGE_UNLOCKED";
-  const EXPECTED_PASSCODE = "25898293";
-
-  let localNameMap = JSON.parse(localStorage.getItem(USB_MAP_STORAGE_KEY) || "{}");
-
   const PRE_ENCRYPTED_VAULT = {
     salt: "p/M3tR8sK2x9vL4nQ7wZ1A==",
     iv: "mN5bV8cX2zL9",
@@ -422,7 +436,7 @@
 
   async function autoSyncEncryptedVault() {
     const activePwd = sessionStorage.getItem(SESSION_PWD_KEY);
-    if (!activePwd) return;
+    if (!activePwd || !state) return;
     try {
       state.encryptedNameVault = await encryptNameMapWithPassword(localNameMap, activePwd);
     } catch (e) {
@@ -451,7 +465,7 @@
   }
 
   // =========================================================================
-  // 4. 去識別化初始資料庫種子 (含性別 M/F 與 gym-board 協助結構)
+  // 5. 去識別化初始資料庫種子 (含性別 M/F 與 gym-board 協助結構)
   // =========================================================================
   function buildInitialSeedData() {
     const maskedPatients = [
@@ -643,11 +657,12 @@
     };
   }
 
-  // =========================================================================
-  // 5. 狀態儲存與實時同步層 (防覆蓋保護 + 局部路徑更新)
-  // =========================================================================
-  let state = JSON.parse(localStorage.getItem(LOCAL_STATE_KEY) || "null") || buildInitialSeedData();
+  // 初始化 state（此時所有函式與常數均已就緒）
+  state = JSON.parse(localStorage.getItem(LOCAL_STATE_KEY) || "null") || buildInitialSeedData();
 
+  // =========================================================================
+  // 6. 狀態儲存與實時同步層 (防覆蓋保護 + 局部路徑更新)
+  // =========================================================================
   function normalizeCloudState(raw) {
     const base = buildInitialSeedData();
     const merged = {
@@ -773,7 +788,7 @@
   }
 
   // =========================================================================
-  // 6. 輔助元件：治療師分色、多層外圈三角、15分鐘倒數、gym-board 協助方式
+  // 7. 輔助元件：治療師分色、多層外圈三角、15分鐘倒數、gym-board 協助方式
   // =========================================================================
   function getTherapistBadgeClass(ptName) {
     const palette = [
@@ -819,7 +834,6 @@
     return [sideLabel, `${aidLabel}${extras}`, assistLabel].filter(Boolean).join(" · ");
   }
 
-  // 建議協助顯示於病人名稱右方（gym-board 風格雙段／多段精簡標籤）
   function renderInlineMobilityBadge(p) {
     if (!p) return "";
     const side = p.affectedSide || "無";
@@ -886,16 +900,8 @@
   }
 
   // =========================================================================
-  // 7. 視圖路由控制
+  // 8. 視圖路由控制
   // =========================================================================
-  const LOCAL_STATE_KEY = "TWH_DRC_SYSTEM_STATE_V6";
-  const urlParams = new URLSearchParams(window.location.search);
-  let currentView = urlParams.get("view") || (urlParams.get("slot") ? "qr" : "tv");
-  let qrSession = parseInt(urlParams.get("session") || "1", 10);
-  let qrSlot = parseInt(urlParams.get("slot") || "1", 10);
-  let adminSelectedSession = 1;
-  let adminTab = "today";
-
   window.switchView = (view) => {
     currentView = view;
     const url = new URL(window.location);
@@ -918,7 +924,7 @@
   }
 
   // =========================================================================
-  // 8. 視圖 1：大電視看板 (?view=tv) - 節數無底紙字眼、支援最多6個運動、性別顏色、協助放姓名右方
+  // 9. 視圖 1：大電視看板 (?view=tv)
   // =========================================================================
   function renderTvView() {
     const activeSess = state.settings?.activeTvSession || 1;
@@ -1024,7 +1030,6 @@
             </div>
           </div>
 
-          <!-- 姓名（男藍/女紅）+ 建議協助顯示於名稱右方 -->
           <div class="flex items-center flex-wrap gap-1.5 mb-1.5">
             <h2 class="text-xl xl:text-2xl font-black ${getGenderTextClass(p.gender)} tracking-wide leading-tight">${getDisplayName(p, true)}</h2>
             ${renderInlineMobilityBadge(p)}
@@ -1034,7 +1039,6 @@
           ${showNoteOnTv ? `<div class="text-[11px] font-bold text-rose-700 bg-rose-50 border border-rose-200 rounded px-2 py-0.5 mb-1.5 truncate" title="${p.notes}">⚠️ ${p.notes}</div>` : ""}
         </div>
 
-        <!-- 最多 6 個運動進度格 (維持緊湊尺寸) -->
         <div class="grid grid-cols-2 sm:grid-cols-3 gap-1 mb-1.5">
           ${exList.map((ex, idx) => {
             if (!ex.name) return `<div class="bg-slate-100 text-slate-400 text-[11px] rounded px-1.5 py-1 text-center border border-slate-200">-</div>`;
@@ -1075,7 +1079,7 @@
   };
 
   // =========================================================================
-  // 9. 視圖 2：治療師主控台 (?view=admin) - 支援最多 6 個運動顯示
+  // 10. 視圖 2：治療師主控台 (?view=admin)
   // =========================================================================
   function renderAdminView() {
     const showPt = state.settings?.showPtOnTv !== false;
@@ -1247,7 +1251,7 @@
   }
 
   // =========================================================================
-  // 10. 星期五預排 + 病人總庫 + 收工 Documentation (含替假模式) + 畢業庫
+  // 11. 星期五預排 + 病人總庫 + 收工 Documentation (含替假模式) + 畢業庫
   // =========================================================================
   function renderAdminWeeklyTab() {
     const dayNames = { 1: "星期一", 2: "星期二", 3: "星期三", 4: "星期四", 5: "星期五" };
@@ -1442,7 +1446,7 @@
   }
 
   // =========================================================================
-  // 11. 視圖 3：助理簡化頁 (?view=assistant)
+  // 12. 視圖 3：助理簡化頁 (?view=assistant)
   // =========================================================================
   function renderAssistantView() {
     const sessKey = adminSelectedSession === 1 ? "session1" : "session2";
@@ -1529,7 +1533,7 @@
   }
 
   // =========================================================================
-  // 12. 視圖 4：固定 QR Code 掃描頁 (含備註顯示與處方外運動加入)
+  // 13. 視圖 4：固定 QR Code 掃描頁
   // =========================================================================
   function renderQrSlotView() {
     const sessKey = qrSession === 1 ? "session1" : "session2";
@@ -1639,7 +1643,7 @@
   }
 
   // =========================================================================
-  // 13. 視圖 5：完整「⚙️ 系統設定頁 (?view=settings)」
+  // 14. 視圖 5：完整「⚙️ 系統設定頁 (?view=settings)」
   // =========================================================================
   function renderSettingsView() {
     const defaultMin = state.settings?.defaultCountdownMin || 15;
@@ -1707,7 +1711,6 @@
           <button onclick="saveCmsTemplate()" class="bg-teal-600 text-white font-bold px-4 py-2 rounded-lg text-xs">💾 儲存 CMS 範本字眼</button>
         </div>
 
-        <!-- 運動項目庫管理 (follow gym-board 最後修改方式：名稱 + 英文描述 + 組別 + 分鐘 + 展開/收合 + 刪除) -->
         <div class="bg-white rounded-xl p-4 shadow-sm space-y-3 no-print">
           <div class="flex flex-wrap items-center justify-between gap-2">
             <h3 class="font-black text-base text-slate-900">🏋️ 運動、電療與痛症項目庫管理</h3>
@@ -1760,7 +1763,6 @@
           </div>
         </div>
 
-        <!-- A4 尺寸 15 個病人 QR Code 精簡列印區 -->
         <div class="bg-white rounded-xl p-4 shadow-sm space-y-4">
           <div class="flex flex-wrap items-center justify-between gap-2 no-print">
             <div>
@@ -1804,7 +1806,6 @@
     `;
   }
 
-  let libCollapsedState = {};
   window.toggleLibCategory = (cat) => {
     libCollapsedState[cat] = !libCollapsedState[cat];
     render();
@@ -1844,7 +1845,7 @@
   }
 
   // =========================================================================
-  // 14. 互動邏輯：QR臨時運動、處方替換、CMS自動Email與替假模式
+  // 15. 互動邏輯：QR臨時運動、處方替換、CMS自動Email與替假模式
   // =========================================================================
   window.setAdminTab = (t) => { adminTab = t; render(); };
   window.setAdminSession = (s) => { adminSelectedSession = s; render(); };
@@ -2120,7 +2121,6 @@
     window.location.href = `mailto:${toEmail}?subject=${encodeURIComponent(`TWH DRC All Cases Documentation (${state.todaySchedule?.date || ""}) - ${receiver}`)}&body=${encodeURIComponent(bodyLines)}`;
   };
 
-  // 設定頁操作
   window.saveDefaultCountdown = () => {
     const val = Math.max(1, parseInt(document.getElementById("set-countdown-min").value || "15", 10));
     state.settings.defaultCountdownMin = val;
@@ -2292,7 +2292,7 @@
   };
 
   // =========================================================================
-  // 15. FRIDs 附件參考視窗 + 病人編輯彈窗 (follow gym-board 協助/患側/助行器/處方)
+  // 16. FRIDs 附件參考視窗 + 病人編輯彈窗
   // =========================================================================
   window.openFridReferenceModal = () => {
     const modal = document.getElementById("modal-box");
@@ -2494,7 +2494,6 @@
           </div>
         </div>
 
-        <!-- gym-board 協助方式面板 (患側 / 協助人數 / 助行器 / 附加輔助) -->
         <div class="bg-slate-50 border border-slate-200 rounded-xl p-3 space-y-2.5 text-xs">
           <div class="grid grid-cols-1 md:grid-cols-2 gap-3">
             <div>
@@ -2734,12 +2733,12 @@
   };
 
   // =========================================================================
-  // 16. 主渲染引擎與 15 分鐘實時倒數檢查（夠鐘自動觸發大電視紅框）
+  // 17. 主渲染引擎與 15 分鐘實時倒數檢查（夠鐘自動觸發大電視紅框）
   // =========================================================================
   function render() {
     updateNavHighlight();
     const root = document.getElementById("app-root");
-    if (!root) return;
+    if (!root || !state) return;
 
     if (currentView === "tv") root.innerHTML = renderTvView();
     else if (currentView === "admin") root.innerHTML = renderAdminView();
