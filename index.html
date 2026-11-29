@@ -121,7 +121,7 @@
   // =========================================================================
   // 2. 狀態與視圖變數前置宣告（避免 TDZ 錯誤）
   // =========================================================================
-  const LOCAL_STATE_KEY = "TWH_DRC_SYSTEM_STATE_V7";
+  const LOCAL_STATE_KEY = "TWH_DRC_SYSTEM_STATE_V8";
   const USB_MAP_STORAGE_KEY = "TWH_DRC_LOCAL_NAME_MAP_V2";
   const SESSION_PWD_KEY = "TWH_DRC_SESSION_MASTER_PWD";
   const SIMPLE_LOCK_SESSION_KEY = "TWH_DRC_SIMPLE_PAGE_UNLOCKED";
@@ -546,7 +546,7 @@
   }
 
   // =========================================================================
-  // 5. 去識別化初始資料庫種子
+  // 5. 去識別化初始資料庫種子 (腎科與常規統一 1-15 號排程)
   // =========================================================================
   function createEmptyStageRecords() {
     return {
@@ -680,36 +680,29 @@
     const weeklyDraft = {};
     [1, 2, 3, 4, 5].forEach(d => {
       const cands = Object.values(patients).filter(p => (p.status === "active" || p.status === "new") && p.days.includes(d));
-      const reg = cands.filter(p => !p.isRenal);
-      const half = Math.ceil(reg.length / 2);
+      const half = Math.ceil(cands.length / 2);
       const makeRows = (arr) => arr.map((p, i) => ({
         slot: i + 1,
         patientId: p.id,
         actionFlag: p.status === "new" ? "eval" : "regular"
       }));
       weeklyDraft[d] = {
-        session1: makeRows(reg.slice(0, half)),
-        session2: makeRows(reg.slice(half))
+        session1: makeRows(cands.slice(0, half)),
+        session2: makeRows(cands.slice(half))
       };
     });
 
     const todayStr = new Date().toISOString().split("T")[0];
     const targetDow = getDefaultWorkDow();
     const todayDraft = weeklyDraft[targetDow] || { session1: [], session2: [] };
-    const renalCands = Object.values(patients).filter(p => (p.status === "active" || p.status === "new") && p.days.includes(targetDow) && p.isRenal);
 
-    const buildSessionFromDraft = (rows, renalList) => {
+    const buildSessionFromDraft = (rows) => {
       const slots = {};
       for (let i = 1; i <= 15; i++) {
         const item = rows[i - 1];
         slots[i] = (item && item.patientId && patients[item.patientId]) ? createSlotAssignment(patients[item.patientId], 15) : null;
       }
-      const renal = {};
-      for (let r = 1; r <= 2; r++) {
-        const rp = renalList[r - 1];
-        renal[r] = rp ? createSlotAssignment(rp, 15) : null;
-      }
-      return { slots, renal };
+      return { slots, renal: {} };
     };
 
     return {
@@ -732,8 +725,8 @@
       weeklyDraft,
       todaySchedule: {
         date: todayStr,
-        session1: buildSessionFromDraft(todayDraft.session1 || [], renalCands.slice(0, 1)),
-        session2: buildSessionFromDraft(todayDraft.session2 || [], renalCands.slice(1, 2))
+        session1: buildSessionFromDraft(todayDraft.session1 || []),
+        session2: buildSessionFromDraft(todayDraft.session2 || [])
       },
       caseConference: { meetingDate: "", patientIds: [] },
       docChecklist: {}
@@ -754,10 +747,12 @@
       awayStatus: "",
       preBp: "",
       postBp: "",
+      exerciseNote: "",
       exercises: baseEx.map((name) => {
         const meta = getExerciseMeta(name);
         return {
           name,
+          note: "",
           isAutoFallEdu: name.includes("預防跌倒教學"),
           isAdHoc: false,
           status: "pending",
@@ -812,9 +807,6 @@
       Object.values(merged.todaySchedule[sk].slots).forEach(assign => {
         if (assign && !Array.isArray(assign.exercises)) assign.exercises = [];
       });
-      Object.values(merged.todaySchedule[sk].renal).forEach(assign => {
-        if (assign && !Array.isArray(assign.exercises)) assign.exercises = [];
-      });
     });
 
     return merged;
@@ -825,6 +817,7 @@
     if (useFirebase && db) {
       if (!hasInitialSync) {
         alert("⚠️ 尚未完成雲端首次同步，已暫停寫入以防覆蓋雲端現有資料。請稍候 1 秒再試。");
+        render();
         return;
       }
       if (partialUpdates && typeof partialUpdates === "object") {
@@ -1022,6 +1015,19 @@
     return (assign.exercises || []).some(e => (e.name || "").includes("企枱") || (e.name || "").includes("企台") || (e.name || "").includes("企斜板"));
   }
 
+  function collectTvCardNotes(p, assign) {
+    if (!p) return "";
+    const exNotes = (assign?.exercises || [])
+      .map(e => (e && e.note && e.note.trim()) ? `${e.name}: ${e.note.trim()}` : "")
+      .filter(Boolean);
+    const combined = [
+      p.notes && p.notes.trim(),
+      assign?.exerciseNote && assign.exerciseNote.trim(),
+      ...exNotes
+    ].filter(Boolean);
+    return combined.join(" · ");
+  }
+
   // =========================================================================
   // 8. 視圖路由控制
   // =========================================================================
@@ -1047,12 +1053,12 @@
   }
 
   // =========================================================================
-  // 9. 視圖 1：大電視看板 (?view=tv)
+  // 9. 視圖 1：大電視看板 (?view=tv) - 放大姓名與運動、腎科合併1-15號、顯示運動備註
   // =========================================================================
   function renderTvView() {
     const activeSess = state.settings?.activeTvSession || 1;
     const sessKey = activeSess === 1 ? "session1" : "session2";
-    const sessObj = state.todaySchedule?.[sessKey] || { slots: {}, renal: {} };
+    const sessObj = state.todaySchedule?.[sessKey] || { slots: {} };
     const showPt = state.settings?.showPtOnTv !== false;
     const dateDisplay = formatDateWithWeekday(state.todaySchedule?.date);
 
@@ -1063,14 +1069,7 @@
     let cardsHtml = "";
     for (let i = 1; i <= 15; i++) {
       const assign = sessObj.slots?.[i];
-      if (!assign && i > 12) continue;
-      cardsHtml += renderTvCard(i, assign, assign ? state.patients[assign.patientId] : null, showPt, activeSess, false);
-    }
-
-    let renalHtml = "";
-    for (let r = 1; r <= 2; r++) {
-      const assign = sessObj.renal?.[r];
-      renalHtml += renderTvCard(`R${r}`, assign, assign ? state.patients[assign.patientId] : null, showPt, activeSess, true);
+      cardsHtml += renderTvCard(i, assign, assign ? state.patients[assign.patientId] : null, showPt, activeSess);
     }
 
     return `
@@ -1090,33 +1089,22 @@
         <div class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 gap-3">
           ${cardsHtml}
         </div>
-
-        <div class="bg-purple-50/90 border-2 border-purple-300 rounded-xl p-3">
-          <div class="text-sm font-black text-purple-900 uppercase tracking-wider mb-2 flex items-center gap-2">
-            <span class="bg-purple-700 text-white px-2.5 py-0.5 rounded">RENAL 腎科專欄</span>
-            <span>專屬評估與運動監察區</span>
-          </div>
-          <div class="grid grid-cols-1 md:grid-cols-2 gap-3">
-            ${renalHtml}
-          </div>
-        </div>
       </div>
     `;
   }
 
-  function renderTvCard(slotNum, assign, p, showPt, activeSess, isRenalSlot) {
+  function renderTvCard(slotNum, assign, p, showPt, activeSess) {
     const slotColor = activeSess === 1 ? "bg-sky-700 text-white" : "bg-amber-500 text-slate-950";
     const formattedSlot = String(slotNum).padStart(2, "0");
 
     if (!assign || !p) {
       return `
-        <div class="bg-white/60 border-2 border-dashed border-slate-300 rounded-xl p-3 flex flex-col justify-between min-h-[240px]">
+        <div class="bg-white/60 border-2 border-dashed border-slate-300 rounded-xl p-3 flex flex-col justify-start gap-3 min-h-[210px]">
           <div class="flex items-center gap-1.5">
             <span class="px-2.5 py-0.5 rounded font-black text-sm ${slotColor}">${formattedSlot}</span>
             <span class="text-xs text-slate-400 font-bold">空置號碼位</span>
           </div>
-          <div class="text-center text-slate-400 font-bold text-base my-auto">待安排病人</div>
-          <div class="h-1"></div>
+          <div class="text-center text-slate-400 font-bold text-base py-6">待安排病人</div>
         </div>
       `;
     }
@@ -1128,48 +1116,45 @@
     const showBpBadge = needsBpMonitoring(p, assign);
     const defaultMin = state.settings?.defaultCountdownMin || 15;
     const exList = (assign.exercises || []).slice(0, 6);
-    const showNoteOnTv = Boolean(p.notes && !p.noteQrOnly);
+    const combinedNotes = collectTvCardNotes(p, assign);
+    const showNoteOnTv = Boolean(combinedNotes && !p.noteQrOnly);
 
     const cardBorderClass = isOvertime
       ? "overtime-card bg-red-50/40"
       : isAway
         ? "border-slate-300 opacity-60"
-        : isRenalSlot
-          ? "border-purple-400"
-          : "border-slate-200";
+        : "border-slate-200";
 
     return `
-      <div data-tv-card="true" class="bg-white rounded-xl shadow-sm border-2 ${cardBorderClass} p-3 flex flex-col justify-between relative transition min-h-[240px]">
-        <div>
-          <div class="flex items-start justify-between gap-1 mb-1.5">
-            <div class="flex items-center gap-1.5">
-              <span class="px-2.5 py-0.5 rounded-md font-black text-sm ${slotColor}">${formattedSlot}</span>
-              ${showPt ? `<span class="inline-block ${getTherapistBadgeClass(p.pt)} font-black text-sm px-2.5 py-0.5 rounded-md">${p.pt || "-"}</span>` : ""}
-            </div>
-            <div class="flex items-center gap-1 flex-wrap justify-end">
-              ${p.status === "new" ? `<span class="bg-emerald-600 text-white text-[11px] font-black px-1.5 py-0.5 rounded">NEW</span>` : ""}
-              ${p.status === "sub" ? `<span class="bg-indigo-600 text-white text-[11px] font-black px-1.5 py-0.5 rounded">替</span>` : ""}
-              ${p.isRenal ? `<span class="bg-purple-700 text-white text-[11px] font-bold px-1.5 py-0.5 rounded">腎</span>` : ""}
-              ${p.smartRehab ? `<span class="bg-cyan-600 text-white text-[11px] font-bold px-1.5 py-0.5 rounded">SR</span>` : ""}
-              ${showBpBadge ? `<span class="bg-rose-100 text-rose-800 border border-rose-300 text-[10px] font-black px-1.5 py-0.5 rounded">BP</span>` : ""}
-              ${revAlert ? `<span class="${revAlert.urgent ? 'bg-amber-500 text-slate-950 alert-pulse' : 'bg-slate-200 text-slate-700'} text-[11px] font-black px-1.5 py-0.5 rounded">Rev ${revAlert.diffDays}d</span>` : ""}
-              ${finAlert ? `<span class="${finAlert.urgent ? 'bg-rose-600 text-white alert-pulse' : 'bg-slate-200 text-slate-700'} text-[11px] font-black px-1.5 py-0.5 rounded">Fin ${finAlert.diffDays}d</span>` : ""}
-              ${renderFallRiskTriangle(p.fallRiskCount, 26)}
-            </div>
+      <div data-tv-card="true" class="bg-white rounded-xl shadow-sm border-2 ${cardBorderClass} p-3 flex flex-col gap-2 relative transition">
+        <div class="flex items-start justify-between gap-1">
+          <div class="flex items-center gap-1.5">
+            <span class="px-2.5 py-0.5 rounded-md font-black text-sm ${slotColor}">${formattedSlot}</span>
+            ${showPt ? `<span class="inline-block ${getTherapistBadgeClass(p.pt)} font-black text-sm px-2.5 py-0.5 rounded-md">${p.pt || "-"}</span>` : ""}
           </div>
-
-          <div class="flex items-center flex-wrap gap-1.5 mb-1.5">
-            <h2 class="text-xl xl:text-2xl font-black ${getGenderTextClass(p.gender)} tracking-wide leading-tight">${getDisplayName(p, true)}</h2>
-            ${renderInlineMobilityBadge(p)}
-            ${isAway ? `<span class="bg-amber-100 text-amber-950 border border-amber-400 text-[11px] font-black px-1.5 py-0.5 rounded">暫離:${assign.awayStatus}</span>` : ""}
+          <div class="flex items-center gap-1 flex-wrap justify-end">
+            ${p.status === "new" ? `<span class="bg-emerald-600 text-white text-[11px] font-black px-1.5 py-0.5 rounded">NEW</span>` : ""}
+            ${p.status === "sub" ? `<span class="bg-indigo-600 text-white text-[11px] font-black px-1.5 py-0.5 rounded">替</span>` : ""}
+            ${p.isRenal ? `<span class="bg-purple-700 text-white text-[11px] font-bold px-1.5 py-0.5 rounded">腎</span>` : ""}
+            ${p.smartRehab ? `<span class="bg-cyan-600 text-white text-[11px] font-bold px-1.5 py-0.5 rounded">SR</span>` : ""}
+            ${showBpBadge ? `<span class="bg-rose-100 text-rose-800 border border-rose-300 text-[10px] font-black px-1.5 py-0.5 rounded">BP</span>` : ""}
+            ${revAlert ? `<span class="${revAlert.urgent ? 'bg-amber-500 text-slate-950 alert-pulse' : 'bg-slate-200 text-slate-700'} text-[11px] font-black px-1.5 py-0.5 rounded">Rev ${revAlert.diffDays}d</span>` : ""}
+            ${finAlert ? `<span class="${finAlert.urgent ? 'bg-rose-600 text-white alert-pulse' : 'bg-slate-200 text-slate-700'} text-[11px] font-black px-1.5 py-0.5 rounded">Fin ${finAlert.diffDays}d</span>` : ""}
+            ${renderFallRiskTriangle(p.fallRiskCount, 26)}
           </div>
-
-          ${showNoteOnTv ? `<div class="text-xs font-bold text-rose-700 bg-rose-50 border border-rose-200 rounded px-2 py-0.5 mb-1.5 truncate" title="${p.notes}">⚠️ ${p.notes}</div>` : ""}
         </div>
 
-        <div class="grid grid-cols-2 sm:grid-cols-3 gap-1.5">
+        <div class="flex items-center flex-wrap gap-1.5">
+          <h2 class="text-2xl xl:text-[28px] font-black ${getGenderTextClass(p.gender)} tracking-wide leading-none">${getDisplayName(p, true)}</h2>
+          ${renderInlineMobilityBadge(p)}
+          ${isAway ? `<span class="bg-amber-100 text-amber-950 border border-amber-400 text-xs font-black px-2 py-0.5 rounded">暫離:${assign.awayStatus}</span>` : ""}
+        </div>
+
+        ${showNoteOnTv ? `<div class="text-xs font-bold text-rose-700 bg-rose-50 border border-rose-200 rounded px-2 py-1 truncate" title="${combinedNotes}">⚠️ ${combinedNotes}</div>` : ""}
+
+        <div class="grid grid-cols-2 sm:grid-cols-3 gap-1.5 pt-0.5">
           ${exList.map((ex, idx) => {
-            if (!ex.name) return `<div class="bg-slate-100 text-slate-400 text-xs rounded-lg px-2 py-1.5 text-center border border-slate-200">-</div>`;
+            if (!ex.name) return `<div class="bg-slate-100 text-slate-400 text-xs rounded-lg px-2 py-2 text-center border border-slate-200">-</div>`;
             const tMin = ex.targetMin || defaultMin;
             const cd = ex.status === "active" ? getCountdownInfo(ex.startedAt, tMin) : null;
             const exStyle = ex.status === "done"
@@ -1180,12 +1165,12 @@
                   ? "bg-red-50 text-red-900 border-red-300 font-bold"
                   : "bg-slate-100 text-slate-900 border-slate-300 font-bold";
             const timerHtml = ex.status === "active" && ex.startedAt
-              ? `<span class="live-ex-countdown font-mono text-[11px] bg-black/15 px-1 rounded ml-1 shrink-0" data-started="${ex.startedAt}" data-target-min="${tMin}">${cd.text}</span>`
+              ? `<span class="live-ex-countdown font-mono text-xs bg-black/15 px-1 rounded ml-1 shrink-0" data-started="${ex.startedAt}" data-target-min="${tMin}">${cd.text}</span>`
               : ex.status === "done" && ex.durationMin
-                ? `<span class="text-[11px] opacity-90 ml-1 shrink-0">(${ex.durationMin}m)</span>`
+                ? `<span class="text-xs opacity-90 ml-1 shrink-0">(${ex.durationMin}m)</span>`
                 : "";
             return `
-              <div class="rounded-lg px-2 py-1.5 text-xs border ${exStyle} flex items-center justify-between gap-1 overflow-hidden" title="${ex.name}">
+              <div class="rounded-lg px-2.5 py-2 text-[13px] leading-snug border ${exStyle} flex items-center justify-between gap-1 overflow-hidden" title="${ex.name}${ex.note ? '｜備註: ' + ex.note : ''}">
                 <span class="truncate ${ex.status === 'done' ? 'line-through' : ''}">${ex.status === "done" ? "✓" : ex.status === "active" ? "▶" : `${idx + 1}.`} ${ex.name}</span>
                 ${timerHtml}
               </div>
@@ -1241,7 +1226,7 @@
         <div class="flex flex-wrap items-center justify-between gap-2 border-b pb-3">
           <div>
             <h3 class="font-black text-base text-slate-900">🔍 治療師主控 · QR 預看與即時操作 (${formatDateWithWeekday(state.todaySchedule?.date)})</h3>
-            <p class="text-xs text-slate-500">可在此預覽並操作任何固定 QR 號碼位（01–15 號），支援 BP、階段紀錄與處方操作。</p>
+            <p class="text-xs text-slate-500">可在此預覽並操作任何固定 QR 號碼位（01–15 號），支援 BP、運動備註、階段紀錄與處方操作。</p>
           </div>
           <div class="flex flex-wrap items-center gap-2 text-xs">
             <button onclick="setQrPreviewSession(1)" class="px-3 py-1.5 rounded-lg font-black ${qrSession === 1 ? 'bg-sky-600 text-white' : 'bg-slate-200 text-slate-700'}">第一節</button>
@@ -1263,19 +1248,13 @@
 
   function renderAdminTodayTab() {
     const sessKey = adminSelectedSession === 1 ? "session1" : "session2";
-    const sessObj = state.todaySchedule?.[sessKey] || { slots: {}, renal: {} };
+    const sessObj = state.todaySchedule?.[sessKey] || { slots: {} };
     const dateDisplay = formatDateWithWeekday(state.todaySchedule?.date);
 
     let rowsHtml = "";
     for (let i = 1; i <= 15; i++) {
       const assign = sessObj.slots?.[i];
       rowsHtml += renderAdminSlotRow(adminSelectedSession, false, i, assign, assign ? state.patients[assign.patientId] : null);
-    }
-
-    let renalRowsHtml = "";
-    for (let r = 1; r <= 2; r++) {
-      const assign = sessObj.renal?.[r];
-      renalRowsHtml += renderAdminSlotRow(adminSelectedSession, true, r, assign, assign ? state.patients[assign.patientId] : null);
     }
 
     return `
@@ -1305,8 +1284,6 @@
             </thead>
             <tbody class="divide-y divide-slate-200">
               ${rowsHtml}
-              <tr class="bg-purple-100 text-purple-900 font-black text-xs"><td colspan="5" class="px-3 py-1.5">RENAL 腎科專欄</td></tr>
-              ${renalRowsHtml}
             </tbody>
           </table>
         </div>
@@ -1315,13 +1292,13 @@
   }
 
   function renderAdminSlotRow(sessNum, isRenal, slotIdx, assign, p) {
-    const slotLabel = isRenal ? `R${slotIdx}` : String(slotIdx).padStart(2, "0");
+    const slotLabel = String(slotIdx).padStart(2, "0");
     if (!assign || !p) {
       return `
         <tr class="hover:bg-slate-50">
-          <td class="p-2.5 font-black text-slate-500">${slotLabel} ${!isRenal && slotIdx > 12 ? '<span class="text-[10px] bg-slate-200 px-1 rounded">備</span>' : ''}</td>
+          <td class="p-2.5 font-black text-slate-500">${slotLabel} ${slotIdx > 12 ? '<span class="text-[10px] bg-slate-200 px-1 rounded">備</span>' : ''}</td>
           <td colspan="4" class="p-2.5">
-            <button onclick="openCategorizedPatientPicker('today', ${sessNum}, ${isRenal ? 0 : slotIdx}, ${isRenal})" class="bg-teal-50 hover:bg-teal-100 text-teal-900 border border-teal-300 font-bold text-xs px-3 py-1.5 rounded-lg">
+            <button onclick="openCategorizedPatientPicker('today', ${sessNum}, ${slotIdx}, false)" class="bg-teal-50 hover:bg-teal-100 text-teal-900 border border-teal-300 font-bold text-xs px-3 py-1.5 rounded-lg">
               + 按分類選擇病人 / 建立新症
             </button>
           </td>
@@ -1333,6 +1310,7 @@
     const showEvalBtn = shouldShowStageEvalButton(p);
     const defaultMin = state.settings?.defaultCountdownMin || 15;
     const exList = (assign.exercises || []).slice(0, 6);
+    const combinedNotes = collectTvCardNotes(p, assign);
 
     return `
       <tr class="hover:bg-slate-50">
@@ -1346,15 +1324,16 @@
           <div class="text-xs text-slate-500 mt-1 flex items-center gap-1.5 flex-wrap">
             <span class="px-1.5 py-0.2 rounded text-[11px] font-bold ${getTherapistBadgeClass(p.pt)}">${p.pt}</span>
             <span>${p.gender === 'F' ? '女' : '男'}</span>
+            ${p.isRenal ? '<span class="bg-purple-100 text-purple-800 text-[10px] px-1 rounded font-black">腎</span>' : ''}
             ${p.status === 'new' ? '<span class="bg-emerald-100 text-emerald-800 text-[10px] px-1 rounded font-black">NEW</span>' : ''}
             ${p.status === 'graduated' ? '<span class="bg-slate-200 text-slate-800 text-[10px] px-1 rounded font-black">畢業</span>' : ''}
             ${p.reviewDate ? '<span class="bg-amber-100 text-amber-800 text-[10px] px-1 rounded font-black">Rev</span>' : ''}
           </div>
           ${(assign.preBp || assign.postBp) ? `<div class="text-[11px] font-mono font-bold text-rose-700 mt-0.5">BP: ${assign.preBp || "-"} → ${assign.postBp || "-"}</div>` : ""}
-          ${p.notes ? `<div class="text-[11px] text-rose-600 font-bold mt-0.5">⚠️ ${p.notes}</div>` : ""}
+          ${combinedNotes ? `<div class="text-[11px] text-rose-600 font-bold mt-0.5">⚠️ ${combinedNotes}</div>` : ""}
         </td>
         <td class="p-2.5 space-y-1">
-          <select onchange="setSlotAwayStatus(${sessNum}, ${isRenal}, ${slotIdx}, this.value)" class="w-full border border-slate-300 rounded px-1.5 py-1 text-xs">
+          <select onchange="setSlotAwayStatus(${sessNum}, false, ${slotIdx}, this.value)" class="w-full border border-slate-300 rounded px-1.5 py-1 text-xs">
             <option value="" ${!assign.awayStatus ? "selected" : ""}>🟢 在場訓練</option>
             <option value="ST" ${assign.awayStatus === "ST" ? "selected" : ""}>🗣️ 見 ST</option>
             <option value="CP" ${assign.awayStatus === "CP" ? "selected" : ""}>🧠 見 CP</option>
@@ -1365,7 +1344,7 @@
           </select>
           <div class="flex flex-wrap gap-1">
             <button onclick="openPatientEditModal('${p.id}')" class="flex-1 text-[11px] bg-slate-100 hover:bg-slate-200 text-slate-700 font-bold py-1 rounded">處方/評估</button>
-            <button onclick="openBpOnlyModal(${sessNum}, ${isRenal}, ${slotIdx})" class="text-[11px] ${showBp ? 'bg-rose-100 text-rose-800 border border-rose-300' : 'bg-slate-100 text-slate-700'} font-bold px-2 py-1 rounded">BP</button>
+            <button onclick="openBpOnlyModal(${sessNum}, false, ${slotIdx})" class="text-[11px] ${showBp ? 'bg-rose-100 text-rose-800 border border-rose-300' : 'bg-slate-100 text-slate-700'} font-bold px-2 py-1 rounded">BP</button>
           </div>
           ${showEvalBtn ? `
             <button onclick="openOutcomeStagesModal('${p.id}')" class="w-full text-[11px] bg-indigo-600 hover:bg-indigo-700 text-white font-black py-1 rounded">📊 階段紀錄 (10MWT/6MWT/TUG)</button>
@@ -1384,15 +1363,15 @@
                   ex.status === 'active' ? (cd?.isOvertime ? 'bg-red-600 text-white font-black border-red-800' : 'bg-amber-400 text-slate-950 font-black border-amber-500') :
                   'bg-white hover:bg-teal-50 border-slate-300 font-bold'
                 }">
-                  <div onclick="cycleExerciseStatus(${sessNum}, ${isRenal}, ${slotIdx}, ${exIdx})" class="${isDone ? 'cursor-default' : 'cursor-pointer'} truncate" title="${ex.name}">${ex.name || "(空)"}</div>
+                  <div onclick="cycleExerciseStatus(${sessNum}, false, ${slotIdx}, ${exIdx})" class="${isDone ? 'cursor-default' : 'cursor-pointer'} truncate" title="${ex.name}${ex.note ? '｜備註: ' + ex.note : ''}">${ex.name || "(空)"}${ex.note ? ' 📝' : ''}</div>
                   ${ex.name ? `
                     <div class="flex items-center justify-between text-[10px] mt-1 pt-0.5 border-t border-black/10 gap-1">
-                      <span onclick="cycleExerciseStatus(${sessNum}, ${isRenal}, ${slotIdx}, ${exIdx})" class="${isDone ? 'cursor-default' : 'cursor-pointer'} truncate">
+                      <span onclick="cycleExerciseStatus(${sessNum}, false, ${slotIdx}, ${exIdx})" class="${isDone ? 'cursor-default' : 'cursor-pointer'} truncate">
                         ${isDone ? `✓ ${ex.durationMin || 0}m` : ex.status === "active" ? `▶ <span class="live-ex-countdown font-mono" data-started="${ex.startedAt}" data-target-min="${tMin}">${cd.text}</span>` : `${tMin}m`}
                       </span>
                       ${isDone
-                        ? `<button onclick="mistakeResetExercise(${sessNum}, ${isRenal}, ${slotIdx}, ${exIdx})" class="bg-black/20 hover:bg-rose-700 text-white px-1 py-0.2 rounded shrink-0" title="錯誤登記重設">錯誤登記</button>`
-                        : `<button onclick="openQrTimerOnlyModal(${sessNum}, ${isRenal}, ${slotIdx}, ${exIdx})" class="underline opacity-80 hover:opacity-100 shrink-0">改時</button>`
+                        ? `<button onclick="mistakeResetExercise(${sessNum}, false, ${slotIdx}, ${exIdx})" class="bg-black/20 hover:bg-rose-700 text-white px-1 py-0.2 rounded shrink-0" title="錯誤登記重設">錯誤登記</button>`
+                        : `<button onclick="openQrTimerOnlyModal(${sessNum}, false, ${slotIdx}, ${exIdx})" class="underline opacity-80 hover:opacity-100 shrink-0">改時/備註</button>`
                       }
                     </div>
                   ` : ""}
@@ -1403,8 +1382,8 @@
         </td>
         <td class="p-2.5">
           <div class="flex flex-wrap gap-1">
-            <button onclick="swapPatientSession(${sessNum}, ${isRenal}, ${slotIdx})" class="bg-indigo-100 hover:bg-indigo-200 text-indigo-800 text-xs font-bold px-2 py-1 rounded">⇄ 換節</button>
-            <button onclick="removeSlotPatient(${sessNum}, ${isRenal}, ${slotIdx})" class="bg-rose-100 hover:bg-rose-200 text-rose-800 text-xs font-bold px-2 py-1 rounded">✕ 移除</button>
+            <button onclick="swapPatientSession(${sessNum}, false, ${slotIdx})" class="bg-indigo-100 hover:bg-indigo-200 text-indigo-800 text-xs font-bold px-2 py-1 rounded">⇄ 換節</button>
+            <button onclick="removeSlotPatient(${sessNum}, false, ${slotIdx})" class="bg-rose-100 hover:bg-rose-200 text-rose-800 text-xs font-bold px-2 py-1 rounded">✕ 移除</button>
           </div>
         </td>
       </tr>
@@ -1412,26 +1391,28 @@
   }
 
   // =========================================================================
-  // 11. 星期五下週預排
+  // 11. 星期五下週預排 (修復排程接鍵無反應 + 每日分一二節 + 實際日期)
   // =========================================================================
   function renderAdminWeeklyTab() {
     const dayNames = { 1: "星期一", 2: "星期二", 3: "星期三", 4: "星期四", 5: "星期五" };
     const dow = weeklySelectedDow || getDefaultWorkDow();
     const actualDateLabel = getActualDateForDow(dow);
-    const dayDraft = state.weeklyDraft?.[dow] || { session1: [], session2: [] };
+    if (!state.weeklyDraft) state.weeklyDraft = {};
+    if (!state.weeklyDraft[dow]) state.weeklyDraft[dow] = { session1: [], session2: [] };
+    const dayDraft = state.weeklyDraft[dow];
 
     return `
       <div class="bg-white rounded-xl p-4 shadow-sm space-y-4">
         <div class="flex flex-wrap items-center justify-between gap-2 border-b pb-3">
           <div>
             <h3 class="font-black text-base text-slate-900">🗓️ 星期五下週預排 · ${dayNames[dow]} (${actualDateLabel})</h3>
-            <p class="text-xs text-slate-500">每日分第一節／第二節按預設上課星期排列；可按「刪除 / 常規 / 換節 / 畢業 / 評」，空位可按分類加入或建立新症。</p>
+            <p class="text-xs text-slate-500">每日分第一節／第二節按預設上課星期排列；可按「刪除 / 常規 / 換節 / 畢業 / 評」，按「接鍵排程」立即套用至當日排程。</p>
           </div>
           <div class="flex flex-wrap items-center gap-1.5">
             ${[1,2,3,4,5].map(d => `
-              <button onclick="setWeeklyDow(${d})" class="px-3 py-1.5 rounded-lg text-xs font-black ${dow === d ? 'bg-slate-900 text-white' : 'bg-slate-100 text-slate-700 hover:bg-slate-200'}">${dayNames[d]}</button>
+              <button type="button" onclick="setWeeklyDow(${d})" class="px-3 py-1.5 rounded-lg text-xs font-black ${dow === d ? 'bg-slate-900 text-white' : 'bg-slate-100 text-slate-700 hover:bg-slate-200'}">${dayNames[d]}</button>
             `).join("")}
-            <button onclick="callWeeklyDraftIntoToday(${dow})" class="bg-teal-600 hover:bg-teal-700 text-white text-xs font-black px-3.5 py-1.5 rounded-lg ml-1">📞 CALL 番學名單至排程</button>
+            <button type="button" onclick="callWeeklyDraftIntoToday(${dow})" class="bg-teal-600 hover:bg-teal-700 text-white text-xs font-black px-3.5 py-1.5 rounded-lg ml-1">📞 接鍵排程至當日</button>
           </div>
         </div>
 
@@ -1454,7 +1435,7 @@
         itemsHtml.push(`
           <div class="flex items-center justify-between py-1.5 px-2.5 rounded-lg border border-dashed border-slate-300 bg-slate-50/70 text-xs">
             <span class="font-mono font-black text-slate-400">${String(slotNum).padStart(2, "0")}</span>
-            <button onclick="openCategorizedPatientPicker('weekly', ${dow}, ${sessNum}, ${idx})" class="text-teal-700 hover:text-teal-900 font-black">+ 空位加入（分類選單 / 新症）</button>
+            <button type="button" onclick="openCategorizedPatientPicker('weekly', ${dow}, ${sessNum}, ${idx})" class="text-teal-700 hover:text-teal-900 font-black">+ 空位加入（分類選單 / 新症）</button>
           </div>
         `);
       } else {
@@ -1468,11 +1449,11 @@
               ${renderInlineMobilityBadge(p)}
             </div>
             <div class="flex items-center gap-1 flex-wrap">
-              <button onclick="setWeeklyRowFlag(${dow}, ${sessNum}, ${idx}, 'regular')" class="px-2 py-0.5 rounded font-bold border ${flag === 'regular' ? 'bg-teal-600 text-white border-teal-700' : 'bg-slate-50 text-slate-700'}">常規</button>
-              <button onclick="swapWeeklyRowSession(${dow}, ${sessNum}, ${idx})" class="px-2 py-0.5 rounded font-bold border bg-indigo-50 text-indigo-800 border-indigo-200">換節</button>
-              <button onclick="setWeeklyRowFlag(${dow}, ${sessNum}, ${idx}, 'graduated')" class="px-2 py-0.5 rounded font-bold border ${flag === 'graduated' ? 'bg-slate-800 text-white border-slate-900' : 'bg-slate-50 text-slate-700'}">畢業</button>
-              <button onclick="setWeeklyRowFlag(${dow}, ${sessNum}, ${idx}, 'eval')" class="px-2 py-0.5 rounded font-bold border ${flag === 'eval' ? 'bg-amber-400 text-slate-950 border-amber-500' : 'bg-slate-50 text-slate-700'}">評</button>
-              <button onclick="deleteWeeklyRow(${dow}, ${sessNum}, ${idx})" class="px-2 py-0.5 rounded font-bold bg-rose-50 hover:bg-rose-600 text-rose-700 hover:text-white border border-rose-200">刪除</button>
+              <button type="button" onclick="setWeeklyRowFlag(${dow}, ${sessNum}, ${idx}, 'regular')" class="px-2 py-0.5 rounded font-bold border ${flag === 'regular' ? 'bg-teal-600 text-white border-teal-700' : 'bg-slate-50 text-slate-700'}">常規</button>
+              <button type="button" onclick="swapWeeklyRowSession(${dow}, ${sessNum}, ${idx})" class="px-2 py-0.5 rounded font-bold border bg-indigo-50 text-indigo-800 border-indigo-200">換節</button>
+              <button type="button" onclick="setWeeklyRowFlag(${dow}, ${sessNum}, ${idx}, 'graduated')" class="px-2 py-0.5 rounded font-bold border ${flag === 'graduated' ? 'bg-slate-800 text-white border-slate-900' : 'bg-slate-50 text-slate-700'}">畢業</button>
+              <button type="button" onclick="setWeeklyRowFlag(${dow}, ${sessNum}, ${idx}, 'eval')" class="px-2 py-0.5 rounded font-bold border ${flag === 'eval' ? 'bg-amber-400 text-slate-950 border-amber-500' : 'bg-slate-50 text-slate-700'}">評</button>
+              <button type="button" onclick="deleteWeeklyRow(${dow}, ${sessNum}, ${idx})" class="px-2 py-0.5 rounded font-bold bg-rose-50 hover:bg-rose-600 text-rose-700 hover:text-white border border-rose-200">刪除</button>
             </div>
           </div>
         `);
@@ -1492,11 +1473,11 @@
     `;
   }
 
-  window.setWeeklyDow = (d) => { weeklySelectedDow = d; render(); };
+  window.setWeeklyDow = (d) => { weeklySelectedDow = parseInt(d, 10) || 1; render(); };
 
   window.setWeeklyRowFlag = (dow, sessNum, idx, flag) => {
     const sk = sessNum === 1 ? "session1" : "session2";
-    const row = state.weeklyDraft[dow][sk][idx];
+    const row = state.weeklyDraft?.[dow]?.[sk]?.[idx];
     if (!row) return;
     row.actionFlag = flag;
     const p = state.patients[row.patientId];
@@ -1512,48 +1493,60 @@
   window.swapWeeklyRowSession = (dow, sessNum, idx) => {
     const fromKey = sessNum === 1 ? "session1" : "session2";
     const toKey = sessNum === 1 ? "session2" : "session1";
-    const moving = state.weeklyDraft[dow][fromKey][idx];
+    const moving = state.weeklyDraft?.[dow]?.[fromKey]?.[idx];
     if (!moving) return;
     state.weeklyDraft[dow][fromKey][idx] = null;
+    if (!Array.isArray(state.weeklyDraft[dow][toKey])) state.weeklyDraft[dow][toKey] = [];
     state.weeklyDraft[dow][toKey].push(moving);
     saveState({ [`weeklyDraft/${dow}`]: state.weeklyDraft[dow] });
   };
 
   window.deleteWeeklyRow = (dow, sessNum, idx) => {
     const sk = sessNum === 1 ? "session1" : "session2";
+    if (!state.weeklyDraft?.[dow]?.[sk]?.[idx]) return;
     state.weeklyDraft[dow][sk][idx] = null;
     saveState({ [`weeklyDraft/${dow}/${sk}/${idx}`]: null });
   };
 
   window.callWeeklyDraftIntoToday = (dow) => {
-    const draft = state.weeklyDraft?.[dow] || { session1: [], session2: [] };
-    const renalCands = Object.values(state.patients).filter(p => (p.status === "active" || p.status === "new") && (p.days || []).includes(dow) && p.isRenal);
+    const targetDow = parseInt(dow, 10) || getDefaultWorkDow();
+    const draft = (state.weeklyDraft && state.weeklyDraft[targetDow]) ? state.weeklyDraft[targetDow] : { session1: [], session2: [] };
     const defaultMin = state.settings?.defaultCountdownMin || 15;
 
-    const buildSess = (rows, rList) => {
+    const buildSess = (rows) => {
       const slots = {};
       const validRows = (rows || []).filter(r => r && r.patientId && state.patients[r.patientId] && r.actionFlag !== "graduated");
       for (let i = 1; i <= 15; i++) {
         const item = validRows[i - 1];
         slots[i] = item ? createSlotAssignment(state.patients[item.patientId], defaultMin) : null;
       }
-      const renal = {};
-      for (let r = 1; r <= 2; r++) {
-        const rp = rList[r - 1];
-        renal[r] = rp ? createSlotAssignment(rp, defaultMin) : null;
-      }
-      return { slots, renal };
+      return { slots, renal: {} };
     };
 
     const todayStr = new Date().toISOString().split("T")[0];
     state.todaySchedule = {
       date: todayStr,
-      session1: buildSess(draft.session1, renalCands.slice(0, 1)),
-      session2: buildSess(draft.session2, renalCands.slice(1, 2))
+      session1: buildSess(draft.session1),
+      session2: buildSess(draft.session2)
     };
     adminTab = "today";
-    saveState({ todaySchedule: state.todaySchedule });
-    alert(`📞 已將星期${["日","一","二","三","四","五","六"][dow]}預排名單 CALL 入今日排程（${formatDateWithWeekday(todayStr)}）！`);
+    localStorage.setItem(LOCAL_STATE_KEY, JSON.stringify(state));
+
+    if (useFirebase && db && hasInitialSync) {
+      update(ref(db, "drc_system"), {
+        todaySchedule: state.todaySchedule,
+        _lastUpdated: serverTimestamp()
+      }).catch(err => console.error("Firebase weekly call error:", err));
+    } else if (useFirebase && db && !hasInitialSync) {
+      hasInitialSync = true;
+      update(ref(db, "drc_system"), {
+        todaySchedule: state.todaySchedule,
+        _lastUpdated: serverTimestamp()
+      }).catch(err => console.error("Firebase weekly call error:", err));
+    }
+
+    render();
+    alert(`📞 已將${["", "星期一", "星期二", "星期三", "星期四", "星期五"][targetDow]}預排名單接鍵排程至今日（${formatDateWithWeekday(todayStr)}）！`);
   };
 
   window.openCategorizedPatientPicker = (targetMode, arg1, arg2, arg3) => {
@@ -1639,12 +1632,10 @@
     if (targetMode === "today") {
       const sessNum = arg1;
       const slotIdx = arg2;
-      const isRenal = Boolean(arg3);
       const sessKey = sessNum === 1 ? "session1" : "session2";
-      const groupKey = isRenal ? "renal" : "slots";
       const assign = createSlotAssignment(p, state.settings?.defaultCountdownMin || 15);
-      state.todaySchedule[sessKey][groupKey][slotIdx] = assign;
-      saveState({ [`todaySchedule/${sessKey}/${groupKey}/${slotIdx}`]: assign });
+      state.todaySchedule[sessKey].slots[slotIdx] = assign;
+      saveState({ [`todaySchedule/${sessKey}/slots/${slotIdx}`]: assign });
     } else if (targetMode === "weekly") {
       const dow = arg1;
       const sessNum = arg2;
@@ -1812,7 +1803,6 @@
       const sObj = state.todaySchedule?.[sk];
       if (!sObj) return;
       Object.values(sObj.slots || {}).forEach(a => a && allSlotsList.push(a));
-      Object.values(sObj.renal || {}).forEach(a => a && allSlotsList.push(a));
     });
 
     const byPt = {};
@@ -1916,7 +1906,7 @@
 
   function renderAssistantView() {
     const sessKey = adminSelectedSession === 1 ? "session1" : "session2";
-    const sessObj = state.todaySchedule?.[sessKey] || { slots: {}, renal: {} };
+    const sessObj = state.todaySchedule?.[sessKey] || { slots: {} };
     const availablePatients = Object.values(state.patients).filter(p => p.status !== "graduated");
     const confIds = state.caseConference?.patientIds || [];
 
@@ -2004,6 +1994,7 @@
     const showEvalBtn = shouldShowStageEvalButton(p);
     const defaultMin = state.settings?.defaultCountdownMin || 15;
     const allEx = getAllExerciseOptions();
+    const combinedNotes = collectTvCardNotes(p, assign);
 
     return `
       <div class="max-w-lg mx-auto space-y-4">
@@ -2035,7 +2026,7 @@
               ${renderFallRiskTriangle(p.fallRiskCount, 34)}
             </div>
 
-            ${p.notes ? `<div class="bg-rose-50 border border-rose-300 text-rose-800 text-xs font-bold p-2.5 rounded-lg">⚠️ 臨床備註：${p.notes}</div>` : ""}
+            ${combinedNotes ? `<div class="bg-rose-50 border border-rose-300 text-rose-800 text-xs font-bold p-2.5 rounded-lg">⚠️ 臨床與運動備註：${combinedNotes}</div>` : ""}
 
             <div class="flex flex-wrap gap-2">
               <button onclick="openBpOnlyModal(${qrSession}, false, ${qrSlot})" class="flex-1 bg-rose-50 hover:bg-rose-100 text-rose-900 border border-rose-300 rounded-xl px-3 py-2 text-xs font-black text-left">
@@ -2064,6 +2055,7 @@
                   <div class="w-full p-2.5 rounded-xl border-2 ${btnStyle} flex items-center justify-between gap-2 transition">
                     <div onclick="cycleExerciseStatus(${qrSession}, false, ${qrSlot}, ${idx})" class="${isDone ? 'cursor-default' : 'cursor-pointer'} flex-1">
                       <div class="font-black text-sm">${idx + 1}. ${ex.name} ${ex.isAdHoc ? '<span class="text-[10px] bg-black/15 px-1.5 py-0.5 rounded ml-1">處方外</span>' : ''}</div>
+                      ${ex.note ? `<div class="text-[11px] opacity-90 mt-0.5">📝 ${ex.note}</div>` : ""}
                     </div>
                     <div class="flex items-center gap-1">
                       ${isDone ? `
@@ -2073,7 +2065,7 @@
                         <button onclick="cycleExerciseStatus(${qrSession}, false, ${qrSlot}, ${idx})" class="text-xs font-black px-2.5 py-1 rounded-lg bg-black/10">
                           ${ex.status === "active" ? `▶ <span class="live-ex-countdown font-mono" data-started="${ex.startedAt}" data-target-min="${tMin}">${cd.text}</span>` : "開始"}
                         </button>
-                        <button onclick="openQrTimerOnlyModal(${qrSession}, false, ${qrSlot}, ${idx})" class="text-xs font-bold px-2 py-1 rounded-lg bg-black/10">⏱️</button>
+                        <button onclick="openQrTimerOnlyModal(${qrSession}, false, ${qrSlot}, ${idx})" class="text-xs font-bold px-2 py-1 rounded-lg bg-black/10">⏱️/📝</button>
                       `}
                     </div>
                   </div>
@@ -2304,7 +2296,7 @@
   }
 
   // =========================================================================
-  // 15. 互動邏輯
+  // 15. 互動邏輯：運動進度鎖定、BP、改時與運動備註
   // =========================================================================
   window.setAdminTab = (t) => { adminTab = t; render(); };
   window.setAdminSession = (s) => { adminSelectedSession = s; render(); };
@@ -2316,14 +2308,12 @@
     const sessKey = sessNum === 1 ? "session1" : "session2";
     const sObj = state.todaySchedule[sessKey];
     const defaultMin = state.settings?.defaultCountdownMin || 15;
-    ["slots", "renal"].forEach(gk => {
-      Object.values(sObj[gk] || {}).forEach(assign => {
-        if (!assign) return;
-        assign.awayStatus = ""; assign.preBp = ""; assign.postBp = "";
-        (assign.exercises || []).forEach(ex => {
-          ex.status = "pending"; ex.startedAt = null;
-          ex.targetMin = getExerciseMeta(ex.name).min || defaultMin; ex.durationMin = 0;
-        });
+    Object.values(sObj.slots || {}).forEach(assign => {
+      if (!assign) return;
+      assign.awayStatus = ""; assign.preBp = ""; assign.postBp = ""; assign.exerciseNote = "";
+      (assign.exercises || []).forEach(ex => {
+        ex.status = "pending"; ex.startedAt = null; ex.note = "";
+        ex.targetMin = getExerciseMeta(ex.name).min || defaultMin; ex.durationMin = 0;
       });
     });
     saveState({ [`todaySchedule/${sessKey}`]: sObj });
@@ -2331,39 +2321,34 @@
 
   window.removeSlotPatient = (sessNum, isRenal, slotIdx) => {
     const sessKey = sessNum === 1 ? "session1" : "session2";
-    const groupKey = isRenal ? "renal" : "slots";
-    state.todaySchedule[sessKey][groupKey][slotIdx] = null;
-    saveState({ [`todaySchedule/${sessKey}/${groupKey}/${slotIdx}`]: null });
+    state.todaySchedule[sessKey].slots[slotIdx] = null;
+    saveState({ [`todaySchedule/${sessKey}/slots/${slotIdx}`]: null });
   };
 
   window.swapPatientSession = (sessNum, isRenal, slotIdx) => {
     const fromKey = sessNum === 1 ? "session1" : "session2";
     const toKey = sessNum === 1 ? "session2" : "session1";
-    const groupKey = isRenal ? "renal" : "slots";
-    const maxSlots = isRenal ? 2 : 15;
-    const moving = state.todaySchedule[fromKey][groupKey][slotIdx];
+    const moving = state.todaySchedule[fromKey].slots[slotIdx];
     if (!moving) return;
     let targetIdx = null;
-    for (let i = 1; i <= maxSlots; i++) { if (!state.todaySchedule[toKey][groupKey][i]) { targetIdx = i; break; } }
+    for (let i = 1; i <= 15; i++) { if (!state.todaySchedule[toKey].slots[i]) { targetIdx = i; break; } }
     if (!targetIdx) return alert("目標節數已滿！");
-    state.todaySchedule[toKey][groupKey][targetIdx] = moving;
-    state.todaySchedule[fromKey][groupKey][slotIdx] = null;
-    saveState({ [`todaySchedule/${toKey}/${groupKey}/${targetIdx}`]: moving, [`todaySchedule/${fromKey}/${groupKey}/${slotIdx}`]: null });
+    state.todaySchedule[toKey].slots[targetIdx] = moving;
+    state.todaySchedule[fromKey].slots[slotIdx] = null;
+    saveState({ [`todaySchedule/${toKey}/slots/${targetIdx}`]: moving, [`todaySchedule/${fromKey}/slots/${slotIdx}`]: null });
   };
 
   window.setSlotAwayStatus = (sessNum, isRenal, slotIdx, val) => {
     const sessKey = sessNum === 1 ? "session1" : "session2";
-    const groupKey = isRenal ? "renal" : "slots";
-    if (state.todaySchedule[sessKey][groupKey][slotIdx]) {
-      state.todaySchedule[sessKey][groupKey][slotIdx].awayStatus = val;
-      saveState({ [`todaySchedule/${sessKey}/${groupKey}/${slotIdx}/awayStatus`]: val });
+    if (state.todaySchedule[sessKey].slots[slotIdx]) {
+      state.todaySchedule[sessKey].slots[slotIdx].awayStatus = val;
+      saveState({ [`todaySchedule/${sessKey}/slots/${slotIdx}/awayStatus`]: val });
     }
   };
 
   window.cycleExerciseStatus = (sessNum, isRenal, slotIdx, exIdx) => {
     const sessKey = sessNum === 1 ? "session1" : "session2";
-    const groupKey = isRenal ? "renal" : "slots";
-    const assign = state.todaySchedule?.[sessKey]?.[groupKey]?.[slotIdx];
+    const assign = state.todaySchedule?.[sessKey]?.slots?.[slotIdx];
     if (!assign) return;
     const ex = assign.exercises[exIdx];
     if (!ex || !ex.name) return;
@@ -2383,14 +2368,13 @@
         updates[`patients/${assign.patientId}/fallEduCompleted`] = true;
       }
     }
-    updates[`todaySchedule/${sessKey}/${groupKey}/${slotIdx}/exercises/${exIdx}`] = ex;
+    updates[`todaySchedule/${sessKey}/slots/${slotIdx}/exercises/${exIdx}`] = ex;
     saveState(updates);
   };
 
   window.mistakeResetExercise = (sessNum, isRenal, slotIdx, exIdx) => {
     const sessKey = sessNum === 1 ? "session1" : "session2";
-    const groupKey = isRenal ? "renal" : "slots";
-    const assign = state.todaySchedule?.[sessKey]?.[groupKey]?.[slotIdx];
+    const assign = state.todaySchedule?.[sessKey]?.slots?.[slotIdx];
     if (!assign) return;
     const ex = assign.exercises[exIdx];
     if (!ex || !ex.name) return;
@@ -2398,7 +2382,7 @@
     ex.status = "pending";
     ex.startedAt = null;
     ex.durationMin = 0;
-    saveState({ [`todaySchedule/${sessKey}/${groupKey}/${slotIdx}/exercises/${exIdx}`]: ex });
+    saveState({ [`todaySchedule/${sessKey}/slots/${slotIdx}/exercises/${exIdx}`]: ex });
   };
 
   window.quickSwapInExercise = (sessNum, slotIdx, exName, isAdHoc) => {
@@ -2406,7 +2390,7 @@
     const assign = state.todaySchedule?.[sessKey]?.slots?.[slotIdx];
     if (!assign) return;
     while (assign.exercises.length < 6) {
-      assign.exercises.push({ name: "", isAutoFallEdu: false, isAdHoc: false, status: "pending", startedAt: null, targetMin: state.settings?.defaultCountdownMin || 15, durationMin: 0 });
+      assign.exercises.push({ name: "", note: "", isAutoFallEdu: false, isAdHoc: false, status: "pending", startedAt: null, targetMin: state.settings?.defaultCountdownMin || 15, durationMin: 0 });
     }
     let targetIdx = assign.exercises.findIndex(e => !e.name);
     if (targetIdx === -1) {
@@ -2417,7 +2401,7 @@
     if (targetIdx === -1) targetIdx = assign.exercises.length - 1;
     const meta = getExerciseMeta(exName);
     assign.exercises[targetIdx] = {
-      name: exName, isAutoFallEdu: false, isAdHoc: Boolean(isAdHoc),
+      name: exName, note: "", isAutoFallEdu: false, isAdHoc: Boolean(isAdHoc),
       status: "pending", startedAt: null, targetMin: meta.min || state.settings?.defaultCountdownMin || 15, durationMin: 0
     };
     saveState({ [`todaySchedule/${sessKey}/slots/${slotIdx}/exercises/${targetIdx}`]: assign.exercises[targetIdx] });
@@ -2433,8 +2417,7 @@
 
   window.openBpOnlyModal = (sessNum, isRenal, slotIdx) => {
     const sessKey = sessNum === 1 ? "session1" : "session2";
-    const groupKey = isRenal ? "renal" : "slots";
-    const assign = state.todaySchedule?.[sessKey]?.[groupKey]?.[slotIdx];
+    const assign = state.todaySchedule?.[sessKey]?.slots?.[slotIdx];
     if (!assign) return;
     const p = state.patients[assign.patientId];
     const modal = document.getElementById("modal-box");
@@ -2451,7 +2434,7 @@
         </div>
         <div class="flex justify-end gap-2 pt-2 border-t">
           <button onclick="closeModal()" class="px-4 py-2 rounded bg-slate-200 text-xs font-bold">取消</button>
-          <button onclick="saveBpOnly(${sessNum}, ${isRenal}, ${slotIdx})" class="px-4 py-2 rounded bg-teal-600 text-white text-xs font-bold">💾 儲存 BP</button>
+          <button onclick="saveBpOnly(${sessNum}, false, ${slotIdx})" class="px-4 py-2 rounded bg-teal-600 text-white text-xs font-bold">💾 儲存 BP</button>
         </div>
       </div>
     `;
@@ -2460,19 +2443,17 @@
 
   window.saveBpOnly = (sessNum, isRenal, slotIdx) => {
     const sessKey = sessNum === 1 ? "session1" : "session2";
-    const groupKey = isRenal ? "renal" : "slots";
-    const assign = state.todaySchedule?.[sessKey]?.[groupKey]?.[slotIdx];
+    const assign = state.todaySchedule?.[sessKey]?.slots?.[slotIdx];
     if (!assign) return;
     assign.preBp = document.getElementById("modal-pre-bp").value.trim();
     assign.postBp = document.getElementById("modal-post-bp").value.trim();
     closeModal();
-    saveState({ [`todaySchedule/${sessKey}/${groupKey}/${slotIdx}`]: assign });
+    saveState({ [`todaySchedule/${sessKey}/slots/${slotIdx}`]: assign });
   };
 
   window.openQrTimerOnlyModal = (sessNum, isRenal, slotIdx, exIdx) => {
     const sessKey = sessNum === 1 ? "session1" : "session2";
-    const groupKey = isRenal ? "renal" : "slots";
-    const assign = state.todaySchedule?.[sessKey]?.[groupKey]?.[slotIdx];
+    const assign = state.todaySchedule?.[sessKey]?.slots?.[slotIdx];
     if (!assign) return;
     const ex = assign.exercises?.[exIdx];
     if (!ex || !ex.name) return;
@@ -2482,16 +2463,22 @@
     modal.innerHTML = `
       <div class="space-y-4">
         <div class="flex justify-between items-center border-b pb-2">
-          <h3 class="font-black text-base">⏱️ 調整倒數時間：${ex.name}</h3>
+          <h3 class="font-black text-base">⏱️ 調整時間與運動備註：${ex.name}</h3>
           <button onclick="closeModal()" class="text-slate-400 font-black text-xl">✕</button>
         </div>
-        <div class="text-xs space-y-2">
-          <label class="font-bold block">目標倒數分鐘數：</label>
-          <input id="modal-ex-target-min" type="number" min="1" max="120" value="${ex.targetMin || defaultMin}" class="border rounded px-3 py-1.5 w-32 font-mono font-bold" /> 分鐘
+        <div class="text-xs space-y-3">
+          <div>
+            <label class="font-bold block mb-1">目標倒數分鐘數：</label>
+            <input id="modal-ex-target-min" type="number" min="1" max="120" value="${ex.targetMin || defaultMin}" class="border rounded px-3 py-1.5 w-32 font-mono font-bold" /> 分鐘
+          </div>
+          <div>
+            <label class="font-bold block mb-1">此運動備註（同步顯示於大電視）：</label>
+            <input id="modal-ex-note" value="${ex.note || ""}" placeholder="例如：加 1kg 沙包、需扶實..." class="w-full border rounded px-3 py-1.5" />
+          </div>
         </div>
         <div class="flex justify-end gap-2 pt-2 border-t">
           <button onclick="closeModal()" class="px-4 py-2 rounded bg-slate-200 text-xs font-bold">取消</button>
-          <button onclick="saveQrTimerOnly(${sessNum}, ${isRenal}, ${slotIdx}, ${exIdx})" class="px-4 py-2 rounded bg-teal-600 text-white text-xs font-bold">💾 儲存時間</button>
+          <button onclick="saveQrTimerOnly(${sessNum}, false, ${slotIdx}, ${exIdx})" class="px-4 py-2 rounded bg-teal-600 text-white text-xs font-bold">💾 儲存並同步</button>
         </div>
       </div>
     `;
@@ -2500,13 +2487,13 @@
 
   window.saveQrTimerOnly = (sessNum, isRenal, slotIdx, exIdx) => {
     const sessKey = sessNum === 1 ? "session1" : "session2";
-    const groupKey = isRenal ? "renal" : "slots";
-    const assign = state.todaySchedule?.[sessKey]?.[groupKey]?.[slotIdx];
+    const assign = state.todaySchedule?.[sessKey]?.slots?.[slotIdx];
     const ex = assign?.exercises?.[exIdx];
     if (!ex) return;
     ex.targetMin = Math.max(1, parseInt(document.getElementById("modal-ex-target-min")?.value || "15", 10));
+    ex.note = (document.getElementById("modal-ex-note")?.value || "").trim();
     closeModal();
-    saveState({ [`todaySchedule/${sessKey}/${groupKey}/${slotIdx}/exercises/${exIdx}`]: ex });
+    saveState({ [`todaySchedule/${sessKey}/slots/${slotIdx}/exercises/${exIdx}`]: ex });
   };
 
   function buildCmsTextForPatient(pid) {
@@ -2515,7 +2502,6 @@
     let foundAssign = null;
     ["session1", "session2"].forEach(sk => {
       Object.values(state.todaySchedule?.[sk]?.slots || {}).forEach(a => { if (a?.patientId === pid) foundAssign = a; });
-      Object.values(state.todaySchedule?.[sk]?.renal || {}).forEach(a => { if (a?.patientId === pid) foundAssign = a; });
     });
 
     const doneEx = (foundAssign?.exercises || [])
@@ -2523,7 +2509,8 @@
       .map(e => {
         const meta = getExerciseMeta(e.name);
         const mins = e.durationMin || e.targetMin || meta.min || 15;
-        return `${meta.desc} (${mins} mins)`;
+        const notePart = e.note ? ` [${e.note}]` : "";
+        return `${meta.desc} (${mins} mins)${notePart}`;
       })
       .join("; ") || "as prescribed";
 
@@ -2553,7 +2540,6 @@
       const sObj = state.todaySchedule?.[sk];
       if (!sObj) return;
       Object.values(sObj.slots || {}).forEach(a => a && attendedIds.add(a.patientId));
-      Object.values(sObj.renal || {}).forEach(a => a && attendedIds.add(a.patientId));
     });
     const ptPatients = Array.from(attendedIds).map(id => state.patients[id]).filter(p => p && (p.pt || "未指派") === ptName);
     if (!ptPatients.length) return alert("無相關病人資料");
@@ -2571,7 +2557,6 @@
       const sObj = state.todaySchedule?.[sk];
       if (!sObj) return;
       Object.values(sObj.slots || {}).forEach(a => a && list.push(a));
-      Object.values(sObj.renal || {}).forEach(a => a && list.push(a));
     });
     const text = `[替假代收治療師: ${receiver}]\n\n` + list.map((a, i) => {
       const p = state.patients[a.patientId];
@@ -2589,7 +2574,6 @@
       const sObj = state.todaySchedule?.[sk];
       if (!sObj) return;
       Object.values(sObj.slots || {}).forEach(a => a && list.push(a));
-      Object.values(sObj.renal || {}).forEach(a => a && list.push(a));
     });
     const bodyLines = list.map((a, i) => {
       const p = state.patients[a.patientId];
@@ -2749,7 +2733,7 @@
   };
 
   // =========================================================================
-  // 16. FRIDs 附件參考視窗 + 病人編輯彈窗（含預設上課星期一至五可多選）
+  // 16. FRIDs 附件參考視窗 + 病人編輯彈窗
   // =========================================================================
   window.openFridReferenceModal = () => {
     const modal = document.getElementById("modal-box");
