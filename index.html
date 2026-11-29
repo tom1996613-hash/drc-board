@@ -2336,7 +2336,7 @@
   // =========================================================================
   const SIMPLE_LOCK_SESSION_KEY = "TWH_DRC_SIMPLE_PAGE_UNLOCKED";
   // 對應部門密碼之 SHA-256 雜湊指紋
-  const EXPECTED_PASS_HASH = "8e1c8321b5be6380b617b89c1426630c5a5d4b6a1529e31f10899fe940c7a508";
+  const EXPECTED_PASS_HASH = "2f33b5018316bdb72e16b1f9b7acf8585eb518d22ad21a82dbaf11cadb351b29";
 
   async function sha256Hex(text) {
     const buf = await window.crypto.subtle.digest("SHA-256", new TextEncoder().encode(text));
