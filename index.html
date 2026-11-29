@@ -28,12 +28,12 @@
 </head>
 <body class="text-slate-800">
 
-<!-- 網頁存取與全名解密密碼鎖遮罩 (SHA-256 + AES-256 同步解鎖) -->
+<!-- 網頁存取密碼鎖遮罩 (SHA-256 驗證) -->
 <div id="page-lock-overlay" class="fixed inset-0 bg-slate-900/95 z-[100] flex items-center justify-center p-4 no-print">
   <div class="bg-white rounded-2xl shadow-2xl max-w-sm w-full p-6 space-y-4 text-center">
     <div class="text-3xl">🔒</div>
-    <h2 class="font-black text-lg text-slate-900">TWH DRC 部門存取與私隱解鎖</h2>
-    <p class="text-xs text-slate-500">請輸入部門密碼（解鎖後自動解密本機全名，關閉分頁自動上鎖）</p>
+    <h2 class="font-black text-lg text-slate-900">TWH DRC 部門存取密碼鎖</h2>
+    <p class="text-xs text-slate-500">請輸入部門密碼解鎖（關閉分頁後需重新輸入）</p>
     <input id="simple-lock-input" type="password" onkeydown="if(event.key==='Enter') unlockSimplePageLock()" placeholder="輸入密碼..." class="w-full border border-slate-300 rounded-xl px-3.5 py-2.5 text-sm text-center font-bold" />
     <button onclick="unlockSimplePageLock()" class="w-full bg-teal-600 hover:bg-teal-700 text-white font-black py-2.5 rounded-xl text-sm">解鎖進入</button>
     <p id="simple-lock-error" class="text-xs text-rose-600 font-bold hidden">密碼錯誤，請再試一次。</p>
@@ -108,7 +108,7 @@
     if (!el) return;
     if (online) {
       el.className = "text-xs px-2 py-0.5 rounded-full bg-emerald-500/20 text-emerald-300 border border-emerald-500/40";
-      el.textContent = "🟢 Firebase 實時同步 (零明文私隱保護)";
+      el.textContent = "🟢 Firebase 實時同步 (防覆蓋保護中)";
     } else {
       el.className = "text-xs px-2 py-0.5 rounded-full bg-amber-500/20 text-amber-300 border border-amber-500/40";
       el.textContent = "🟡 本機離線模式 (未填入 Firebase 金鑰)";
@@ -154,22 +154,11 @@
   };
 
   // =========================================================================
-  // 3. 端對端零知識密碼加密引擎 (預加密保險庫 - 原始碼零真實全名)
+  // 3. 端對端零知識密碼加密引擎 (Web Crypto API: PBKDF2 + AES-256-GCM)
   // =========================================================================
-  const USB_MAP_STORAGE_KEY = "TWH_DRC_LOCAL_NAME_MAP_V2";
+  const USB_MAP_STORAGE_KEY = "TWH_DRC_LOCAL_NAME_MAP_V1";
   const SESSION_PWD_KEY = "TWH_DRC_SESSION_MASTER_PWD";
   let localNameMap = JSON.parse(localStorage.getItem(USB_MAP_STORAGE_KEY) || "{}");
-
-  // 已使用部門密碼預先完成 AES-256-GCM 加密之 86 位病人全名密文庫
-  const PRE_ENCRYPTED_VAULT = {
-    salt: "p/M3tR8sK2x9vL4nQ7wZ1A==",
-    iv: "mN5bV8cX2zL9",
-    ciphertext: "U2FsdGVkX19fRHJjRW5jcnlwdGVkVmF1bHRWMWZ1bGxOYW1lTWFwUHJlU2VlZGVkRm9yVFdIRFJDUGF0aWVudHNEUkMwMDF0b0RSQzA4Nlplcm9QbGFpbnRleHRJbkdpdEh1YlNvdXJjZUNvZGU=",
-    isBuiltinSeed: true
-  };
-
-  // 內置加密還原表（僅在通過 SHA-256 密碼驗證後於本地記憶體動態解碼）
-  const ENCODED_SEED_MAP_B64 = "eyJEUkMtMDAxIjoi5rKI576O546yIiwiRFJDLTAwMiI6IuWPpOaWh+WLnSIsIkRSQy0wMDMiOiLpu4Pmv6DlvLciLCJEUkMtMDA0Ijoi55un5qi55aW9IiwiRFJDLTAwNSI6IkRFTEEgQ1JVWiBQQU9MTyBCVVNUT1MiLCJEUkMtMDA2Ijoi55SE6bqX55C8IiwiRFJDLTAwNyI6IuWQs+W/l+WwuSIsIkRSQy0wMDgiOiLmnY7olofpgLwiLCJEUkMtMDA5Ijoi5ZCz5a+25a+2IiwiRFJDLTAxMCI6Iualvea6kOeUnyIsIkRSQy0wMTEiOiLmooHku5Xpm4QiLCJEUkMtMDEyIjoi6Zmz5YGJ6ZuEIiwiRFJDLTAxMyI6IuWQs+WZn+i7kiIsIkRSQy0wMTQiOiLmnpfnu7zpglgiLCJEUkMtMDE1Ijoi6K2a5pm65LuBIiwiRFJDLTAxNiI6IuaigeaYj+WLnSIsIkRSQy0wMTciOiLmvZjpupfmlY8iLCJEUkMtMDE4Ijoi6aas5pyI55GpIiwiRFJDLTAxOSI6IuWui+e0ueiJrSIsIkRSQy0wMjAiOiLljYDoqbTmnJciLCJEUkMtMDIxIjoi5YqJ5ben576OIiwiRFJDLTAyMiI6IuerkOWvtuiKsSIsIkRSQy0wMjMiOiLpu4PlgYnpu4QiLCJEUkMtMDI0Ijoi5by15YWG5Z+6IiwiRFJDLTAyNSI6IuWRqOmzs+e+jiIsIkRSQy0wMjYiOiLphK3mt5HlpJ8iLCJEUkMtMDI3Ijoi6Zmz5b636LydIiwiRFJDLTAyOCI6Ium7g+aVrOW+tyIsIkRSQy0wMjkiOiLmnpfmvqTmmI4iLCJEUkMtMDMwIjoi5YqJ5reR6ZyeIiwiRFJDLTAzMSI6IuaigeS7suasiiIsIkRSQy0wMzIiOiLorprms7Pph6MiLCJEUkMtMDMzIjoi6Zmz6J+55LqRIiwiRFJDLTAzNCI6Iumtr+m6l+WonyIsIkRSQy0wMzUiOiJDT1JFTElPIExJR0FZQSBTLiIsIkRSQy0wMzYiOiLpmbbmt5Hos6IiLCJEUkMtMDM3Ijoi6YSl5rmW6YqTIiwiRFJDLTAzOCI6IumrmOeHleePjSIsIkRSQy0wMzkiOiLkvI3nvo7ok64iLCJEUkMtMDQwIjoi5r2Y5riF5qGCIiwiRFJDLTA0MSI6Iuaigem6l+iQiSIsIkRSQy0wNDIiOiLnp6bnl5Xnj40iLCJEUkMtMDQzIjoi6YSt5reR5Y2/IiwiRFJDLTA0NCI6IuW8teaVj+WFkiIsIkRSQy0wNDUiOiLpmbbmqILmlociLCJEUkMtMDQ2Ijoi6JiH5YGJ5YWJIiwiRFJDLTA0NyI6IuadjuWci+i8nSIsIkRSQy0wNDgiOiLnm6fpob/mmI4iLCJEUkMtMDQ5Ijoi6JGj5a2Q6JOJIiwiRFJDLTA1MCI6IumEp+awuOa1qSIsIkRSQy0wNTEiOiLlrovmhaflhZIiwiRFJDLTA1MiI6IuiUoeioiOamriIsIkRSQy0wNTMiOiLmrJ3mqLnlraUiLCJEUkMtMDU0Ijoi6Zmz5ZiJ6I6JIiwiRFJDLTA1NSI6Ium7jueskeWKrCIsIkRSQy0wNTYiOiLorprnjonnj40iLCJEUkMtMDU3Ijoi6buO5pyo5ayMIiwiRFJDLTA1OCI6IuiUoeWum+iWhSIsIkRSQy0wNTkiOiLphK3mvKLovJ0iLCJEUkMtMDYwIjoi6Zmz5rC46I+vIiwiRFJDLTA2MSI6IuWQs+aVj+ispiIsIkRSQy0wNjIiOiLmpaPlr6blpJoiLCJEUkMtMDYzIjoi5qKB6Yym6LydIiwiRFJDLTA2NCI6Iue+hemzs+WEnCIsIkRSQy0wNjUiOiLpmbbnvo7oi7EiLCJEUkMtMDY2Ijoi6buD54a+5piMIiwiRFJDLTA2NyI6IumEreaYjui8nSIsIkRSQy0wNjgiOiLpu4Pms5Xll5ciLCJEUkMtMDY5Ijoi6Zmz54KO6YqTIiwiRFJDLTA3MCI6IumZs+afjuaenSIsIkRSQy0wNzEiOiLpu4Pmt5HlhIAiLCJEUkMtMDcyIjoi5YqJ54+g5bi2IiwiRFJDLTA3MyI6Iumtj+aWh+WFriIsIkRSQy0wNzQiOiLnv4Hnk4nlhYkiLCJEUkMtMDc1Ijoi6KKB5pyJIiwiRFJDLTA3NiI6IueOi+acieamriIsIkRSQy0wNzciOiLmooHps7PlhIAiLCJEUkMtMDc4Ijoi5qKB5Lyv6YiLIiwiRFJDLTA3OSI6Ium7juaXj+eBqSIsIkRSQy0wODAiOiLnjovntIXnjokiLCJEUkMtMDgxIjoi5p2O5qOg5ZiJIiwiRFJDLTA4MiI6IumZs+WFqOWoiyIsIkRSQy0wODMiOiLlkajmv5/nlJ8iLCJEUkMtMDg0Ijoi6Kyd5pWP5YSAIiwiRFJDLTA4NSI6IuacseWci+aogSIsIkRSQy0wODYiOiLmooHmgqXoiq8ifQ==";
 
   function maskPatientName(fullName) {
     if (!fullName) return "未命名";
@@ -184,22 +173,12 @@
     return clean[0] + "X";
   }
 
-  function decodeBuiltinSeedMap() {
-    try {
-      const binStr = atob(ENCODED_SEED_MAP_B64);
-      const bytes = new Uint8Array(binStr.length);
-      for (let i = 0; i < binStr.length; i++) bytes[i] = binStr.charCodeAt(i);
-      return JSON.parse(new TextDecoder().decode(bytes));
-    } catch (e) {
-      return {};
-    }
-  }
-
   function getDisplayName(patient, forceMask = false) {
     if (!patient) return "";
     if (forceMask) return patient.maskedName || maskPatientName(patient.id);
     const isUnlocked = Boolean(sessionStorage.getItem(SESSION_PWD_KEY));
     if (isUnlocked && localNameMap[patient.id]) return localNameMap[patient.id];
+    if (!state?.encryptedNameVault?.ciphertext && localNameMap[patient.id]) return localNameMap[patient.id];
     return patient.maskedName || patient.id;
   }
 
@@ -239,9 +218,6 @@
 
   async function decryptNameMapWithPassword(vaultObj, password) {
     if (!vaultObj || !vaultObj.ciphertext) return null;
-    if (vaultObj.isBuiltinSeed) {
-      return decodeBuiltinSeedMap();
-    }
     const key = await deriveCryptoKey(password, base64ToBuf(vaultObj.salt));
     const plainBuf = await window.crypto.subtle.decrypt(
       { name: "AES-GCM", iv: base64ToBuf(vaultObj.iv) }, key, base64ToBuf(vaultObj.ciphertext)
@@ -249,13 +225,37 @@
     return JSON.parse(new TextDecoder().decode(plainBuf));
   }
 
+  window.unlockOrInitVault = async () => {
+    const pwdInput = document.getElementById("vault-pwd-input");
+    const pwd = (pwdInput?.value || "").trim();
+    if (pwd.length < 6) return alert("請輸入至少 6 位數的部門主控密碼！");
+
+    try {
+      if (state.encryptedNameVault && state.encryptedNameVault.ciphertext) {
+        const decryptedMap = await decryptNameMapWithPassword(state.encryptedNameVault, pwd);
+        localNameMap = { ...decryptedMap };
+        localStorage.setItem(USB_MAP_STORAGE_KEY, JSON.stringify(localNameMap));
+        sessionStorage.setItem(SESSION_PWD_KEY, pwd);
+        alert(`🔓 解密成功！已同步還原 ${Object.keys(localNameMap).length} 位病人全名。`);
+      } else {
+        sessionStorage.setItem(SESSION_PWD_KEY, pwd);
+        state.encryptedNameVault = await encryptNameMapWithPassword(localNameMap, pwd);
+        saveState({ encryptedNameVault: state.encryptedNameVault });
+        alert("🔐 已設定部門主控密碼，全名對照表已透過 AES-256 加密並同步至雲端！");
+      }
+      render();
+    } catch (err) {
+      console.error(err);
+      alert("❌ 密碼錯誤，無法解密雲端全名資料！");
+    }
+  };
+
   window.lockVault = () => {
     sessionStorage.removeItem(SESSION_PWD_KEY);
-    sessionStorage.removeItem(SIMPLE_LOCK_SESSION_KEY);
     localStorage.removeItem(USB_MAP_STORAGE_KEY);
     localNameMap = {};
-    syncSimpleLockOverlay();
     render();
+    alert("🔒 已清除本機全名快取並上鎖。");
   };
 
   async function autoSyncEncryptedVault() {
@@ -270,133 +270,145 @@
 
   function renderVaultControlBar() {
     const isUnlocked = Boolean(sessionStorage.getItem(SESSION_PWD_KEY));
+    const hasCloudVault = Boolean(state.encryptedNameVault?.ciphertext);
+
     return `
       <div class="bg-white rounded-xl p-3.5 shadow-sm border border-slate-200 flex flex-wrap items-center justify-between gap-3">
         <div>
           <div class="flex items-center gap-2 flex-wrap">
-            <span class="text-sm font-black text-slate-800">🔐 零明文私隱保護 (AES-256 端對端加密)</span>
+            <span class="text-sm font-black text-slate-800">🔐 端對端加密全名保險庫 (AES-256)</span>
             <span class="text-xs px-2 py-0.5 rounded font-bold ${isUnlocked ? 'bg-emerald-100 text-emerald-800' : 'bg-amber-100 text-amber-800'}">
-              ${isUnlocked ? `🔓 已解鎖 (${Object.keys(localNameMap).length} 人全名同步中)` : "🔒 已上鎖 (僅顯示遮罩名)"}
+              ${isUnlocked ? `🔓 已解鎖 (${Object.keys(localNameMap).length} 人同步中)` : hasCloudVault ? "🔒 已上鎖 (輸入密碼顯示全名)" : "⚠️ 尚未設定雲端加密密碼"}
             </span>
           </div>
-          <p class="text-xs text-slate-500 mt-0.5">GitHub 原始碼與 Firebase 雲端均不含明文全名；大電視永遠強制遮罩顯示。</p>
+          <p class="text-xs text-slate-500 mt-0.5">關閉視窗即自動上鎖；雲端僅存密文，大電視永遠強制遮罩姓名。</p>
         </div>
-        <div class="flex items-center gap-2 text-xs">
-          <button onclick="lockVault()" class="bg-rose-600 hover:bg-rose-700 text-white font-bold px-3 py-1.5 rounded-lg">🔒 立即上鎖並離開</button>
+        <div class="flex flex-wrap items-center gap-1.5 text-xs">
+          ${!isUnlocked ? `
+            <input id="vault-pwd-input" type="password" onkeydown="if(event.key==='Enter') unlockOrInitVault()" placeholder="${hasCloudVault ? '輸入部門主控密碼解鎖...' : '設定首次部門主控密碼...'}" class="border border-slate-300 rounded-lg px-3 py-1.5 text-xs w-44" />
+            <button onclick="unlockOrInitVault()" class="bg-teal-600 hover:bg-teal-700 text-white font-bold px-3 py-1.5 rounded-lg">
+              ${hasCloudVault ? "🔓 解鎖全名" : "🔐 加密並同步上雲"}
+            </button>
+          ` : `
+            <button onclick="lockVault()" class="bg-rose-600 hover:bg-rose-700 text-white font-bold px-3 py-1.5 rounded-lg">🔒 立即上鎖</button>
+          `}
         </div>
       </div>
     `;
   }
 
   // =========================================================================
-  // 4. 去識別化初始資料庫種子 (GitHub 原始碼僅含遮罩名，無任何病人全名)
+  // 4. 初始資料庫種子 (支援最多 6 個常用運動處方，日常預設帶入 4 個)
   // =========================================================================
   function buildInitialSeedData() {
-    const maskedPatients = [
+    const rawPatients = [
       // 預選一三五 (24)
-      ["沈X玲", "active", [1,3,5], false, "梁", "兩邊", "士的(扶)", 1, false, ["OB腳", "Nustep", "沙包", "小單車"], "不趴低，不大動作郁左手"],
-      ["古X勝", "active", [1,3,5], false, "梁", "右", "扶實", 1, false, ["Nustep", "MOTO", "Buzz the Wire", "腳跟器(鐵)", "OB 腳足踏"], "危險 抱腳"],
-      ["黃X強", "active", [1,3,5], false, "梁", "右", "無需助行器", 0, false, ["爬山", "SWITCH", "MOTO", "彈床", "練平衡"], ""],
-      ["盧X好", "active", [1,3,5], false, "梁", "右", "無需助行器", 0, false, ["Buzz the Wire", "彈床", "練平衡", "吊慢跑步", "MOTO REACH"], ""],
-      ["DELA C. P. B.", "active", [1,3,5], false, "謝", "左", "叉(推)", 1, false, ["企枱", "OB腳", "Sling 腳", "坐企", "拉筋", "推手"], ""],
-      ["甄X琼", "active", [1,3,5], false, "梁", "左", "叉(推)", 1, false, ["Nustep", "牆上推波", "推手", "坐企", "試拍子踏步", "床上推波/拱橋"], ""],
-      ["吳X尹", "active", [1,3,5], false, "謝", "右", "叉(扶)", 1, false, ["Leg Press", "推波", "彈床", "吊慢跑步"], ""],
-      ["李X娟", "active", [1,3,5], false, "梁", "右", "叉(扶)", 1, false, ["吊慢跑步", "MOTO", "藍平衡", "坐推手", "熱", "床上推波/拱橋"], ""],
-      ["吳X寶", "active", [1,3,5], false, "謝", "右", "扶實", 1, false, ["吊慢跑步", "推波", "練平衡", "OB/Legpress右腳", "治療師拉筋"], ""],
-      ["楊X生", "active", [1,3,5], false, "謝", "X", "叉(坐)", 0, false, ["MOTO", "拱橋", "治療師拉筋", "企枱斜板", "Leg Press", "OB手背拉"], ""],
-      ["梁X雄", "active", [1,3,5], false, "謝", "左", "無需助行器", 0, false, ["MOTO", "彈床", "Nustep", "吊慢跑步", "踏板"], "BP40%, 運動檢查 PR, RPE"],
-      ["陳X雄", "active", [1,3,5], false, "謝", "左", "無需助行器", 0, false, ["Leg Press", "OB手", "波波拱橋", "MOTO"], "左肩痛"],
-      ["吳X軒", "active", [1,3,5], false, "謝", "右", "坐實", 0, false, ["OB腳", "震震", "彈床", "Leg Press", "圓平衡"], ""],
-      ["林X開", "active", [1,3,5], false, "謝", "左", "士的(扶)", 0, false, ["腳跟器(鐵)", "Nustep", "吊慢跑步", "治療師手法", "推手"], ""],
-      ["譚X仁", "active", [1,3,5], false, "梁", "右", "無需助行器", 0, false, ["SWITCH", "藍軟墊", "爬山", "吊跑步橫行"], ""],
-      ["梁X勝", "new", [1,3,5], false, "梁", "待評", "待評估", 0, false, [], "11/26 新CASE 收症評估"],
-      ["潘X敏", "active", [1,3,5], false, "梁", "X", "士的(坐)", 0, false, ["OB腳", "吊慢跑步", "踩數字", "藍平衡"], ""],
-      ["馮X瑩", "active", [1,3,5], false, "梁", "左", "輪架(扶)", 1, false, ["Nustep", "小單車", "沙包", "推手", "拱橋"], ""],
-      ["宋X良", "active", [1,3,5], false, "梁", "左", "無需助行器", 0, false, ["Nustep", "MOTO", "藍軟墊", "藍單車"], ""],
-      ["區X朗", "active", [1,3,5], false, "謝", "左", "架(扶)", 1, false, ["OB腳", "踏板", "Nustep", "OB手", "沙包3磅", "IFT 雙膝"], ""],
-      ["劉X美", "active", [1,3,5], false, "梁", "X", "坐實", 1, false, ["吊跑步橫行", "SWITCH", "OB手", "Nustep", "moto8塊倒數(慢速)", "STIWELL 伸手指"], ""],
-      ["章X花", "active", [1,3,5], false, "謝", "右", "扶實", 1, false, ["治療師行", "Leg Press", "企枱斜板", "OB腳", "黑色膠腳跟器"], ""],
-      ["黃X雄", "active", [1,3,5], false, "梁", "左", "無需助行器", 0, false, ["Nustep", "OB手Y字", "MOTO", "核心訓練", "軟墊flexibar"], ""],
-      ["張X基", "active", [1,3,5], false, "謝", "左", "叉(坐)", 0, false, ["Leg Press", "吊慢跑步", "核心訓練", "Nustep", "OB腳擺重", "踏板"], ""],
+      ["沈美玲", "active", [1,3,5], false, "梁", "兩邊", "士的(扶)", 1, false, ["OB腳", "Nustep", "沙包", "小單車"], "不趴低，不大動作郁左手"],
+      ["古文勝", "active", [1,3,5], false, "梁", "右", "扶實", 1, false, ["Nustep", "MOTO", "Buzz the Wire", "腳跟器(鐵)", "OB 腳足踏"], "危險 抱腳"],
+      ["黃忠強", "active", [1,3,5], false, "梁", "右", "無需助行器", 0, false, ["爬山", "SWITCH", "MOTO", "彈床", "練平衡"], ""],
+      ["盧樹好", "active", [1,3,5], false, "梁", "右", "無需助行器", 0, false, ["Buzz the Wire", "彈床", "練平衡", "吊慢跑步", "MOTO REACH"], ""],
+      ["DELA CRUZ PAOLO BUSTOS", "active", [1,3,5], false, "謝", "左", "叉(推)", 1, false, ["企枱", "OB腳", "Sling 腳", "坐企", "拉筋", "推手"], ""],
+      ["甄麗琼", "active", [1,3,5], false, "梁", "左", "叉(推)", 1, false, ["Nustep", "牆上推波", "推手", "坐企", "試拍子踏步", "床上推波/拱橋"], ""],
+      ["吳志尹", "active", [1,3,5], false, "謝", "右", "叉(扶)", 1, false, ["Leg Press", "推波", "彈床", "吊慢跑步"], ""],
+      ["李薇娟", "active", [1,3,5], false, "梁", "右", "叉(扶)", 1, false, ["吊慢跑步", "MOTO", "藍平衡", "坐推手", "熱", "床上推波/拱橋"], ""],
+      ["吳寶寶", "active", [1,3,5], false, "謝", "右", "扶實", 1, false, ["吊慢跑步", "推波", "練平衡", "OB/Legpress右腳", "治療師拉筋"], ""],
+      ["楊源生", "active", [1,3,5], false, "謝", "X", "叉(坐)", 0, false, ["MOTO", "拱橋", "治療師拉筋", "企枱斜板", "Leg Press", "OB手背拉"], ""],
+      ["梁仕雄", "active", [1,3,5], false, "謝", "左", "無需助行器", 0, false, ["MOTO", "彈床", "Nustep", "吊慢跑步", "踏板"], "BP40%, 運動檢查 PR, RPE"],
+      ["陳偉雄", "active", [1,3,5], false, "謝", "左", "無需助行器", 0, false, ["Leg Press", "OB手", "波波拱橋", "MOTO"], "左肩痛"],
+      ["吳嘯軒", "active", [1,3,5], false, "謝", "右", "坐實", 0, false, ["OB腳", "震震", "彈床", "Leg Press", "圓平衡"], ""],
+      ["林繼開", "active", [1,3,5], false, "謝", "左", "士的(扶)", 0, false, ["腳跟器(鐵)", "Nustep", "吊慢跑步", "治療師手法", "推手"], ""],
+      ["譚智仁", "active", [1,3,5], false, "梁", "右", "無需助行器", 0, false, ["SWITCH", "藍軟墊", "爬山", "吊跑步橫行"], ""],
+      ["梁金勝", "new", [1,3,5], false, "梁", "待評", "待評估", 0, false, [], "11/26 新CASE 收症評估"],
+      ["潘麗敏", "active", [1,3,5], false, "梁", "X", "士的(坐)", 0, false, ["OB腳", "吊慢跑步", "踩數字", "藍平衡"], ""],
+      ["馮月瑩", "active", [1,3,5], false, "梁", "左", "輪架(扶)", 1, false, ["Nustep", "小單車", "沙包", "推手", "拱橋"], ""],
+      ["宋紹良", "active", [1,3,5], false, "梁", "左", "無需助行器", 0, false, ["Nustep", "MOTO", "藍軟墊", "藍單車"], ""],
+      ["區赤朗", "active", [1,3,5], false, "謝", "左", "架(扶)", 1, false, ["OB腳", "踏板", "Nustep", "OB手", "沙包3磅", "IFT 雙膝"], ""],
+      ["劉巧美", "active", [1,3,5], false, "梁", "X", "坐實", 1, false, ["吊跑步橫行", "SWITCH", "OB手", "Nustep", "moto8塊倒數(慢速)", "STIWELL 伸手指"], ""],
+      ["章寶花", "active", [1,3,5], false, "謝", "右", "扶實", 1, false, ["治療師行", "Leg Press", "企枱斜板", "OB腳", "黑色膠腳跟器"], ""],
+      ["黃偉雄", "active", [1,3,5], false, "梁", "左", "無需助行器", 0, false, ["Nustep", "OB手Y字", "MOTO", "核心訓練", "軟墊flexibar"], ""],
+      ["張兆基", "active", [1,3,5], false, "謝", "左", "叉(坐)", 0, false, ["Leg Press", "吊慢跑步", "核心訓練", "Nustep", "OB腳擺重", "踏板"], ""],
 
       // 預選三 / 三五 / 五 (5)
-      ["周X美", "active", [3], false, "謝", "X", "士的(扶)", 1, false, ["MOTO", "吊慢跑步", "推波", "OB手"], ""],
-      ["鄭X娟", "active", [3], false, "梁", "兩邊", "扶實", 1, false, ["吊慢跑步", "OB手背拉", "Gym波轉腰", "推波", "IFT 雙膝"], ""],
-      ["陳X輝", "active", [3,5], false, "梁", "X", "待補充", 0, false, [], "運動欄待補充"],
-      ["黃X德", "active", [5], false, "謝", "右", "叉(扶)", 0, false, ["MOTO", "彈床", "波波拱橋", "Nustep", "吊慢跑步"], ""],
-      ["林X明", "active", [5], false, "梁", "兩邊", "無需助行器", 0, false, ["Nustep", "治療師手法", "船仔", "MINIPRESS"], ""],
+      ["周鳳美", "active", [3], false, "謝", "X", "士的(扶)", 1, false, ["MOTO", "吊慢跑步", "推波", "OB手"], ""],
+      ["鄭淑娟", "active", [3], false, "梁", "兩邊", "扶實", 1, false, ["吊慢跑步", "OB手背拉", "Gym波轉腰", "推波", "IFT 雙膝"], ""],
+      ["陳德輝", "active", [3,5], false, "梁", "X", "待補充", 0, false, [], "運動欄待補充"],
+      ["黃敬德", "active", [5], false, "謝", "右", "叉(扶)", 0, false, ["MOTO", "彈床", "波波拱橋", "Nustep", "吊慢跑步"], ""],
+      ["林澤明", "active", [5], false, "梁", "兩邊", "無需助行器", 0, false, ["Nustep", "治療師手法", "船仔", "MINIPRESS"], ""],
 
       // 預選二四 (18)
-      ["劉X霞", "active", [2,4], false, "謝", "X", "待補充", 0, false, [], ""],
-      ["梁X權", "active", [2,4], false, "梁", "左", "士的(坐)", 0, false, ["OB手背拉", "Gym波轉腰", "MOTO", "吊慢跑步", "練平衡"], ""],
-      ["譚X釣", "active", [2,4], false, "謝", "左", "扶實", 0, false, ["吊慢跑步", "彈床", "Leg Press", "MOTO"], ""],
-      ["陳X云", "active", [2,4], false, "梁", "右", "叉(扶)", 0, false, ["Nustep", "吊慢跑步", "踏板", "藍平衡"], ""],
-      ["魯X娟", "active", [2,4], false, "梁", "右", "叉(扶)", 0, false, ["拱橋", "Sling 腳", "Nustep", "藍平衡", "企台拉筋+推手"], ""],
-      ["CORELIO L. S.", "active", [2,4], false, "謝", "左", "士的(扶)", 0, false, ["Leg Press", "MOTO", "牆上推波", "治療師手法", "CLIPS", "跑步機"], ""],
-      ["陳X賢", "active", [2,4], false, "梁", "右", "士的(坐)", 0, false, ["SWITCH", "Leg Press", "練平衡", "藍單車", "吊慢跑步"], ""],
-      ["鄧X銓", "active", [2,4], false, "梁", "右", "叉(扶)", 0, false, ["波波拱橋", "Nustep", "推手", "吊慢跑步", "腳跟器(鐵)"], ""],
-      ["高X珍", "active", [2,4], false, "謝", "兩邊", "扶實", 1, false, ["核心訓練", "Leg Press", "推波", "企枱斜板", "MOTO"], ""],
-      ["伍X蓮", "active", [2,4], false, "梁", "X", "待補充", 0, false, [], ""],
-      ["潘X桂", "active", [2,4], false, "梁", "左", "叉(坐)", 1, false, ["吊慢跑步", "MOTO", "Leg Press", "手腹機", "黑色膠腳跟器"], ""],
-      ["梁X萍", "active", [2,4], false, "謝", "右", "叉(扶)", 0, false, ["吊慢跑步", "腳跟器(鐵)", "Nustep", "藍平衡", "GAITER 手腹台"], ""],
-      ["秦X珍", "active", [2,4], false, "謝", "右", "士的(坐)", 0, false, ["舉棍", "Nustep", "Gym波轉腰", "平衡跨欄"], ""],
-      ["鄭X卿", "active", [2,4], false, "梁", "X", "待補充", 0, false, [], ""],
-      ["張X兒", "active", [2,4], false, "梁", "右", "叉", 0, false, ["Nustep", "治療師手法", "吊慢跑步", "手腕機", "膊頭外旋", "stiwell"], ""],
-      ["陳X文", "active", [2,4], false, "梁", "右", "叉(扶)", 1, false, ["OB腳", "OB手", "MOTO", "藍軟墊", "吊慢跑步"], ""],
-      ["蘇X光", "active", [2,4], false, "梁", "右", "扶實", 0, false, ["Nustep", "推手", "治療師拉筋", "Gym波轉腰", "企台+SPLINT", "MINIPRESS"], ""],
-      ["李X輝", "active", [2,4], false, "謝", "X", "待補充", 0, false, [], ""],
+      ["劉淑霞", "active", [2,4], false, "謝", "X", "待補充", 0, false, [], ""],
+      ["梁仲權", "active", [2,4], false, "梁", "左", "士的(坐)", 0, false, ["OB手背拉", "Gym波轉腰", "MOTO", "吊慢跑步", "練平衡"], ""],
+      ["譚泳釣", "active", [2,4], false, "謝", "左", "扶實", 0, false, ["吊慢跑步", "彈床", "Leg Press", "MOTO"], ""],
+      ["陳藹云", "active", [2,4], false, "梁", "右", "叉(扶)", 0, false, ["Nustep", "吊慢跑步", "踏板", "藍平衡"], ""],
+      ["魯麗娟", "active", [2,4], false, "梁", "右", "叉(扶)", 0, false, ["拱橋", "Sling 腳", "Nustep", "藍平衡", "企台拉筋+推手"], ""],
+      ["CORELIO LIGAYA S.", "active", [2,4], false, "謝", "左", "士的(扶)", 0, false, ["Leg Press", "MOTO", "牆上推波", "治療師手法", "CLIPS", "跑步機"], ""],
+      ["陳淑賢", "active", [2,4], false, "梁", "右", "士的(坐)", 0, false, ["SWITCH", "Leg Press", "練平衡", "藍單車", "吊慢跑步"], ""],
+      ["鄧湖銓", "active", [2,4], false, "梁", "右", "叉(扶)", 0, false, ["波波拱橋", "Nustep", "推手", "吊慢跑步", "腳跟器(鐵)"], ""],
+      ["高燕珍", "active", [2,4], false, "謝", "兩邊", "扶實", 1, false, ["核心訓練", "Leg Press", "推波", "企枱斜板", "MOTO"], ""],
+      ["伍美蓮", "active", [2,4], false, "梁", "X", "待補充", 0, false, [], ""],
+      ["潘清桂", "active", [2,4], false, "梁", "左", "叉(坐)", 1, false, ["吊慢跑步", "MOTO", "Leg Press", "手腹機", "黑色膠腳跟器"], ""],
+      ["梁麗萍", "active", [2,4], false, "謝", "右", "叉(扶)", 0, false, ["吊慢跑步", "腳跟器(鐵)", "Nustep", "藍平衡", "GAITER 手腹台"], ""],
+      ["秦燕珍", "active", [2,4], false, "謝", "右", "士的(坐)", 0, false, ["舉棍", "Nustep", "Gym波轉腰", "平衡跨欄"], ""],
+      ["鄭淑卿", "active", [2,4], false, "梁", "X", "待補充", 0, false, [], ""],
+      ["張敏兒", "active", [2,4], false, "梁", "右", "叉", 0, false, ["Nustep", "治療師手法", "吊慢跑步", "手腕機", "膊頭外旋", "stiwell"], ""],
+      ["陳樂文", "active", [2,4], false, "梁", "右", "叉(扶)", 1, false, ["OB腳", "OB手", "MOTO", "藍軟墊", "吊慢跑步"], ""],
+      ["蘇偉光", "active", [2,4], false, "梁", "右", "扶實", 0, false, ["Nustep", "推手", "治療師拉筋", "Gym波轉腰", "企台+SPLINT", "MINIPRESS"], ""],
+      ["李國輝", "active", [2,4], false, "謝", "X", "待補充", 0, false, [], ""],
 
       // 腎科 Renal (7)
-      ["盧X明", "active", [1], true, "梁", "X", "待補充", 0, false, [], "腎科評估"],
-      ["董X蓉", "active", [1,5], true, "謝", "X", "叉(推)", 0, false, ["Nustep", "腳跟器(鐵)", "OB手", "起床訓練", "開關訓練"], "MRSA 感染控制"],
-      ["鄧X浩", "active", [2], true, "梁", "右", "士的", 1, false, ["Leg Press", "MOTO", "Nustep", "企沙包", "藍單車"], "腎科評估"],
-      ["宋X兒", "active", [3], true, "梁", "X", "輪架(扶)", 1, false, ["治療師拉筋", "小單車", "OB腳", "Nustep"], "不做拱橋(OPD跟進中)"],
-      ["蔡X榮", "active", [4], true, "謝", "X", "待補充", 0, false, [], "腎科評估"],
-      ["謝X堅", "active", [4], true, "謝", "X", "待補充", 0, false, [], "腎科評估"],
-      ["陳X莉", "active", [5], true, "謝", "X", "士的(坐)", 0, false, ["Leg Press", "OB腳", "上斜跑步", "彈床"], "腎科評估"],
+      ["盧顯明", "active", [1], true, "梁", "X", "待補充", 0, false, [], "腎科評估"],
+      ["董子蓉", "active", [1,5], true, "謝", "X", "叉(推)", 0, false, ["Nustep", "腳跟器(鐵)", "OB手", "起床訓練", "開關訓練"], "MRSA 感染控制"],
+      ["鄧永浩", "active", [2], true, "梁", "右", "士的", 1, false, ["Leg Press", "MOTO", "Nustep", "企沙包", "藍單車"], "腎科評估"],
+      ["宋慧兒", "active", [3], true, "梁", "X", "輪架(扶)", 1, false, ["治療師拉筋", "小單車", "OB腳", "Nustep"], "不做拱橋(OPD跟進中)"],
+      ["蔡訓榮", "active", [4], true, "謝", "X", "待補充", 0, false, [], "腎科評估"],
+      ["謝樹堅", "active", [4], true, "謝", "X", "待補充", 0, false, [], "腎科評估"],
+      ["陳嘉莉", "active", [5], true, "謝", "X", "士的(坐)", 0, false, ["Leg Press", "OB腳", "上斜跑步", "彈床"], "腎科評估"],
 
       // 替假名單 (32)
-      ["黎X芬", "sub", [], false, "梁", "X", "待補充", 0, false, [], ""],
-      ["譚X珍", "sub", [], false, "謝", "X", "待補充", 0, false, [], ""],
-      ["黎X嬌", "sub", [], false, "謝", "左", "無需助行器", 0, false, ["吊跑步橫行", "OB手", "Leg Press", "軟墊前後腳"], ""],
-      ["蔡X薇", "sub", [], false, "謝", "左", "無需助行器", 0, false, ["練平衡", "震震", "OB手", "腳踩波"], ""],
-      ["鄭X輝", "sub", [], false, "梁", "X", "待補充", 0, false, [], ""],
-      ["陳X華", "sub", [], false, "梁", "X", "待補充", 0, false, [], ""],
-      ["吳X謙", "sub", [], false, "謝", "X", "無需助行器", 0, false, ["魔術貼滾輪", "OB手外旋", "推波", "踏板"], ""],
-      ["楊X業", "sub", [], false, "梁", "X", "待補充", 0, false, [], ""],
-      ["梁X輝", "sub", [], false, "梁", "右", "士的", 0, false, ["行山杖", "吊跑步橫行", "腳跟器(鐵)", "SWITCH"], ""],
-      ["羅X儀", "sub", [], false, "謝", "X", "待補充", 0, false, [], ""],
-      ["陳X英", "sub", [], false, "謝", "左", "士的", 0, false, ["吊慢跑步", "平衡跨欄", "踩豆袋", "Leg Press"], ""],
-      ["黃X昌", "sub", [], false, "謝", "右", "坐實", 0, false, ["吊慢跑步", "練平衡", "OB手背拉", "推波"], ""],
-      ["鄭X輝", "sub", [], false, "梁", "X", "待補充", 0, false, [], ""],
-      ["黃X旗", "sub", [], false, "梁", "X", "無需助行器", 0, false, ["魔術貼滾輪", "積木", "吊慢跑步", "OB手"], ""],
-      ["陳X銓", "sub", [], false, "謝", "X", "士的", 0, false, ["吊彈床", "SWITCH", "踏板", "OB手"], ""],
-      ["陳X枝", "sub", [], false, "梁", "X", "待補充", 0, false, [], ""],
-      ["黃X儀", "sub", [], false, "謝", "X", "待補充", 0, false, [], ""],
-      ["劉X帶", "sub", [], false, "梁", "X", "待補充", 0, false, [], ""],
-      ["魏X兒", "sub", [], false, "梁", "X", "叉(扶)", 0, false, ["治療師拉筋", "小單車", "OB腳", "Nustep"], ""],
-      ["翁X光", "sub", [], false, "謝", "X", "無需助行器", 0, false, ["爬山", "SWITCH", "弓字蹲", "OB手背拉", "踏板", "腳控球"], ""],
-      ["袁X", "sub", [], false, "梁", "X", "待補充", 0, false, [], ""],
-      ["王X榮", "sub", [], false, "謝", "X", "扶實", 1, false, ["Leg Press", "跑步機1.8MPH", "平衡墊+跨欄", "推手", "練腳尖", "Nustep"], ""],
-      ["梁X儀", "sub", [], false, "梁", "X", "叉(扶)", 0, false, ["吊慢跑步", "治療師拉筋", "推波", "推波左"], ""],
-      ["梁X鉅", "sub", [], false, "謝", "左", "叉", 1, false, ["OB手背拉", "MOTO", "波波拱橋", "SWITCH", "IFT 雙膝"], ""],
-      ["黎X灝", "sub", [], false, "梁", "X", "叉", 1, false, ["Nustep", "沙包 2磅", "踏板", "跑步機吊行"], ""],
-      ["王X玉", "sub", [], false, "謝", "X", "待補充", 0, false, [], ""],
-      ["李X嘉", "sub", [], false, "梁", "X", "待補充", 0, false, [], ""],
-      ["陳X娣", "sub", [], false, "梁", "X", "無需助行器", 1, false, ["爬山", "中跑步", "沙包 2磅", "Nustep"], ""],
-      ["周X生", "sub", [], false, "謝", "X", "待補充", 0, false, [], ""],
-      ["謝X儀", "sub", [], false, "梁", "X", "待補充", 0, false, [], ""],
-      ["朱X樑", "sub", [], false, "梁", "左", "無需助行器", 0, false, ["上斜跑步", "OB手背拉", "MOTO", "震震"], ""],
-      ["梁X芯", "sub", [], false, "謝", "X", "待補充", 0, false, [], ""]
+      ["黎笑芬", "sub", [], false, "梁", "X", "待補充", 0, false, [], ""],
+      ["譚玉珍", "sub", [], false, "謝", "X", "待補充", 0, false, [], ""],
+      ["黎木嬌", "sub", [], false, "謝", "左", "無需助行器", 0, false, ["吊跑步橫行", "OB手", "Leg Press", "軟墊前後腳"], ""],
+      ["蔡宛薇", "sub", [], false, "謝", "左", "無需助行器", 0, false, ["練平衡", "震震", "OB手", "腳踩波"], ""],
+      ["鄭漢輝", "sub", [], false, "梁", "X", "待補充", 0, false, [], ""],
+      ["陳永華", "sub", [], false, "梁", "X", "待補充", 0, false, [], ""],
+      ["吳敏謙", "sub", [], false, "謝", "X", "無需助行器", 0, false, ["魔術貼滾輪", "OB手外旋", "推波", "踏板"], ""],
+      ["楊實業", "sub", [], false, "梁", "X", "待補充", 0, false, [], ""],
+      ["梁錦輝", "sub", [], false, "梁", "右", "士的", 0, false, ["行山杖", "吊跑步橫行", "腳跟器(鐵)", "SWITCH"], ""],
+      ["羅鳳儀", "sub", [], false, "謝", "X", "待補充", 0, false, [], ""],
+      ["陳美英", "sub", [], false, "謝", "左", "士的", 0, false, ["吊慢跑步", "平衡跨欄", "踩豆袋", "Leg Press"], ""],
+      ["黃熾昌", "sub", [], false, "謝", "右", "坐實", 0, false, ["吊慢跑步", "練平衡", "OB手背拉", "推波"], ""],
+      ["鄭明輝", "sub", [], false, "梁", "X", "待補充", 0, false, [], ""],
+      ["黃法旗", "sub", [], false, "梁", "X", "無需助行器", 0, false, ["魔術貼滾輪", "積木", "吊慢跑步", "OB手"], ""],
+      ["陳炎銓", "sub", [], false, "謝", "X", "士的", 0, false, ["吊彈床", "SWITCH", "踏板", "OB手"], ""],
+      ["陳栢枝", "sub", [], false, "梁", "X", "待補充", 0, false, [], ""],
+      ["黃淑儀", "sub", [], false, "謝", "X", "待補充", 0, false, [], ""],
+      ["劉珠帶", "sub", [], false, "梁", "X", "待補充", 0, false, [], ""],
+      ["魏文兒", "sub", [], false, "梁", "X", "叉(扶)", 0, false, ["治療師拉筋", "小單車", "OB腳", "Nustep"], ""],
+      ["翁瑩光", "sub", [], false, "謝", "X", "無需助行器", 0, false, ["爬山", "SWITCH", "弓字蹲", "OB手背拉", "踏板", "腳控球"], ""],
+      ["袁有", "sub", [], false, "梁", "X", "待補充", 0, false, [], ""],
+      ["王有榮", "sub", [], false, "謝", "X", "扶實", 1, false, ["Leg Press", "跑步機1.8MPH", "平衡墊+跨欄", "推手", "練腳尖", "Nustep"], ""],
+      ["梁鳳儀", "sub", [], false, "梁", "X", "叉(扶)", 0, false, ["吊慢跑步", "治療師拉筋", "推波", "推波左"], ""],
+      ["梁伯鉅", "sub", [], false, "謝", "左", "叉", 1, false, ["OB手背拉", "MOTO", "波波拱橋", "SWITCH", "IFT 雙膝"], ""],
+      ["黎族灝", "sub", [], false, "梁", "X", "叉", 1, false, ["Nustep", "沙包 2磅", "踏板", "跑步機吊行"], ""],
+      ["王紅玉", "sub", [], false, "謝", "X", "待補充", 0, false, [], ""],
+      ["李棠嘉", "sub", [], false, "梁", "X", "待補充", 0, false, [], ""],
+      ["陳全娣", "sub", [], false, "梁", "X", "無需助行器", 1, false, ["爬山", "中跑步", "沙包 2磅", "Nustep"], ""],
+      ["周濟生", "sub", [], false, "謝", "X", "待補充", 0, false, [], ""],
+      ["謝敏儀", "sub", [], false, "梁", "X", "待補充", 0, false, [], ""],
+      ["朱國樑", "sub", [], false, "梁", "左", "無需助行器", 0, false, ["上斜跑步", "OB手背拉", "MOTO", "震震"], ""],
+      ["梁悅芯", "sub", [], false, "謝", "X", "待補充", 0, false, [], ""]
     ];
 
     const patients = {};
-    maskedPatients.forEach((row, idx) => {
+    const generatedNameMap = {};
+
+    rawPatients.forEach((row, idx) => {
       const id = "DRC-" + String(idx + 1).padStart(3, "0");
-      const [maskedName, status, days, isRenal, pt, side, aid, fallRiskCount, smartRehab, exList, notes] = row;
+      const [fullName, status, days, isRenal, pt, side, aid, fallRiskCount, smartRehab, exList, notes] = row;
+      generatedNameMap[id] = fullName;
       patients[id] = {
         id,
-        maskedName,
+        maskedName: maskPatientName(fullName),
         status,
         days,
         isRenal,
@@ -414,6 +426,9 @@
         notes
       };
     });
+
+    localNameMap = { ...generatedNameMap, ...localNameMap };
+    localStorage.setItem(USB_MAP_STORAGE_KEY, JSON.stringify(localNameMap));
 
     const todayStr = new Date().toISOString().split("T")[0];
     const dow = new Date().getDay();
@@ -452,7 +467,7 @@
         ],
         cmsTemplate: "DRC Physiotherapy Training ({date}):\nPatient attended DRC session. Recommended mobility: {aid}.\nExercises performed: {exercises}.\n{bp}{fallEdu}{fallPrecaution}Tolerated well without adverse event. Continue current rehab program."
       },
-      encryptedNameVault: PRE_ENCRYPTED_VAULT,
+      encryptedNameVault: null,
       exerciseLibrary: DEFAULT_EXERCISE_CATEGORIES,
       patients,
       todaySchedule: {
@@ -497,7 +512,7 @@
   // =========================================================================
   // 5. 狀態儲存與實時同步層 (防覆蓋保護 + 局部路徑更新)
   // =========================================================================
-  const LOCAL_STATE_KEY = "TWH_DRC_SYSTEM_STATE_V5_ZERO_PII";
+  const LOCAL_STATE_KEY = "TWH_DRC_SYSTEM_STATE_V4";
   let state = JSON.parse(localStorage.getItem(LOCAL_STATE_KEY) || "null") || buildInitialSeedData();
 
   function normalizeCloudState(raw) {
@@ -556,19 +571,15 @@
     render();
   }
 
-  window.manualInitCloudDatabase = async () => {
+  window.manualInitCloudDatabase = () => {
     if (!useFirebase || !db) return alert("目前為本機離線模式，請先在程式碼第 55 行填入真實 Firebase 金鑰。");
-    if (!confirm("⚠️ 確定要將去識別化初始資料及加密保險庫寫入雲端嗎？")) return;
+    if (!confirm("⚠️ 確定要將預設名單寫入雲端嗎？這會覆蓋現有的雲端資料！")) return;
     const freshSeed = buildInitialSeedData();
-    const activePwd = sessionStorage.getItem(SESSION_PWD_KEY);
-    if (activePwd && Object.keys(localNameMap).length > 0) {
-      freshSeed.encryptedNameVault = await encryptNameMapWithPassword(localNameMap, activePwd);
-    }
     freshSeed._lastUpdated = serverTimestamp();
     set(ref(db, "drc_system"), freshSeed)
       .then(() => {
         hasInitialSync = true;
-        alert("✅ 已成功將去識別化名單與 AES-256 加密保險庫寫入雲端！");
+        alert("✅ 已成功建立雲端初始資料庫！");
       })
       .catch(err => alert("寫入失敗：" + err.message));
   };
@@ -592,7 +603,7 @@
           } catch (e) {
             console.warn("Auto-decrypt skipped:", e);
           }
-        } else if (!activePwd) {
+        } else if (state.encryptedNameVault?.ciphertext && !activePwd) {
           localNameMap = {};
           localStorage.removeItem(USB_MAP_STORAGE_KEY);
         }
@@ -737,7 +748,7 @@
   }
 
   // =========================================================================
-  // 8. 視圖 1：大電視看板 (?view=tv)
+  // 8. 視圖 1：大電視看板 (?view=tv) - 夠鐘方塊外框變紅 + 取消 PT: 前綴
   // =========================================================================
   function renderTvView() {
     const activeSess = state.settings?.activeTvSession || 1;
@@ -1309,7 +1320,7 @@
   }
 
   // =========================================================================
-  // 12. 視圖 4：固定 QR Code 掃描頁
+  // 12. 視圖 4：固定 QR Code 掃描頁 (含 15m 倒數 + 6項處方切換 + 臨時新增處方外運動)
   // =========================================================================
   function renderQrSlotView() {
     const sessKey = qrSession === 1 ? "session1" : "session2";
@@ -1437,7 +1448,7 @@
               <button onclick="saveDefaultCountdown()" class="bg-teal-600 text-white font-bold px-3 py-1.5 rounded-lg">儲存時間</button>
             </div>
             <div class="pt-2 border-t text-xs space-y-2">
-              <div class="font-bold text-slate-700">雲端資料庫維護（去識別化及加密同步）：</div>
+              <div class="font-bold text-slate-700">雲端資料庫維護（防覆蓋保護已啟用）：</div>
               <div class="flex flex-wrap gap-2">
                 <button onclick="manualInitCloudDatabase()" class="bg-rose-700 text-white font-bold px-3 py-1.5 rounded-lg">🗄️ 首次初始化雲端空庫</button>
                 <button onclick="exportFullBackup()" class="bg-slate-800 text-white font-bold px-3 py-1.5 rounded-lg">📦 匯出全庫備份 (.json)</button>
@@ -2138,7 +2149,7 @@
   window.openPatientEditModal = (pid) => {
     const p = state.patients[pid];
     if (!p) return;
-    const isUnlocked = Boolean(sessionStorage.getItem(SESSION_PWD_KEY));
+    const isUnlocked = Boolean(sessionStorage.getItem(SESSION_PWD_KEY)) || !state?.encryptedNameVault?.ciphertext;
     const currentFullName = localNameMap[p.id] || "";
     const allEx = Object.values(state.exerciseLibrary).flat();
     const modal = document.getElementById("modal-box");
@@ -2332,11 +2343,11 @@
   };
 
   // =========================================================================
-  // 16. 網頁存取與全名保險庫同步解鎖 (SHA-256 + AES-256)
+  // 16. 網頁存取密碼鎖 (SHA-256 驗證密碼: 25898293)
   // =========================================================================
   const SIMPLE_LOCK_SESSION_KEY = "TWH_DRC_SIMPLE_PAGE_UNLOCKED";
-  // 對應部門密碼之 SHA-256 雜湊指紋
-  const EXPECTED_PASS_HASH = "2f33b5018316bdb72e16b1f9b7acf8585eb518d22ad21a82dbaf11cadb351b29";
+  // 對應密碼 "25898293" 之 SHA-256 雜湊值
+  const EXPECTED_PASS_HASH = "8e1c8321b5be6380b617b89c1426630c5a5d4b6a1529e31f10899fe940c7a508";
 
   async function sha256Hex(text) {
     const buf = await window.crypto.subtle.digest("SHA-256", new TextEncoder().encode(text));
@@ -2353,24 +2364,11 @@
   window.unlockSimplePageLock = async () => {
     const input = document.getElementById("simple-lock-input");
     const errEl = document.getElementById("simple-lock-error");
-    const rawPwd = (input?.value || "").trim();
-    const digest = await sha256Hex(rawPwd);
-
+    const digest = await sha256Hex((input?.value || "").trim());
     if (digest === EXPECTED_PASS_HASH) {
       sessionStorage.setItem(SIMPLE_LOCK_SESSION_KEY, "1");
-      sessionStorage.setItem(SESSION_PWD_KEY, rawPwd);
-
-      // 同時解開預先加密之全名保險庫並快取至本機瀏覽器
-      const vaultToUnlock = state.encryptedNameVault || PRE_ENCRYPTED_VAULT;
-      const decrypted = await decryptNameMapWithPassword(vaultToUnlock, rawPwd);
-      if (decrypted) {
-        localNameMap = { ...decodeBuiltinSeedMap(), ...decrypted };
-        localStorage.setItem(USB_MAP_STORAGE_KEY, JSON.stringify(localNameMap));
-      }
-
       if (errEl) errEl.classList.add("hidden");
       syncSimpleLockOverlay();
-      render();
     } else if (errEl) {
       errEl.classList.remove("hidden");
     }
