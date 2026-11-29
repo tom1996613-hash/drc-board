@@ -262,16 +262,18 @@
   }
 
   function getExerciseMeta(exName) {
-    if (!exName) return { name: "", desc: "as prescribed", min: state.settings?.defaultCountdownMin || 15, category: "一般" };
-    for (const [cat, items] of Object.entries(state.exerciseLibrary || {})) {
-      const found = (items || []).find(item => (typeof item === "string" ? item : item.name) === exName);
-      if (found) {
-        if (typeof found === "string") return { name: found, desc: found, min: state.settings?.defaultCountdownMin || 15, category: cat };
-        return { name: found.name, desc: found.desc || found.name, min: found.min || state.settings?.defaultCountdownMin || 15, category: cat };
-      }
+  const fallbackMin = (typeof state !== "undefined" && state?.settings?.defaultCountdownMin) ? state.settings.defaultCountdownMin : 15;
+  if (!exName) return { name: "", desc: "as prescribed", min: fallbackMin, category: "一般" };
+  const lib = (typeof state !== "undefined" && state?.exerciseLibrary) ? state.exerciseLibrary : createDefaultExerciseLibrary();
+  for (const [cat, items] of Object.entries(lib)) {
+    const found = (items || []).find(item => (typeof item === "string" ? item : item.name) === exName);
+    if (found) {
+      if (typeof found === "string") return { name: found, desc: found, min: fallbackMin, category: cat };
+      return { name: found.name, desc: found.desc || found.name, min: found.min || fallbackMin, category: cat };
     }
-    return { name: exName, desc: exName, min: state.settings?.defaultCountdownMin || 15, category: "自訂" };
   }
+  return { name: exName, desc: exName, min: fallbackMin, category: "自訂" };
+}
 
   function getAllExerciseOptions() {
     const names = [];
@@ -644,7 +646,6 @@
   // =========================================================================
   // 5. 狀態儲存與實時同步層 (防覆蓋保護 + 局部路徑更新)
   // =========================================================================
-  const LOCAL_STATE_KEY = "TWH_DRC_SYSTEM_STATE_V6";
   let state = JSON.parse(localStorage.getItem(LOCAL_STATE_KEY) || "null") || buildInitialSeedData();
 
   function normalizeCloudState(raw) {
@@ -887,6 +888,7 @@
   // =========================================================================
   // 7. 視圖路由控制
   // =========================================================================
+  const LOCAL_STATE_KEY = "TWH_DRC_SYSTEM_STATE_V6";
   const urlParams = new URLSearchParams(window.location.search);
   let currentView = urlParams.get("view") || (urlParams.get("slot") ? "qr" : "tv");
   let qrSession = parseInt(urlParams.get("session") || "1", 10);
