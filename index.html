@@ -28,6 +28,18 @@
 </head>
 <body class="text-slate-800">
 
+<!-- 網頁存取密碼鎖遮罩 (SHA-256 驗證) -->
+<div id="page-lock-overlay" class="fixed inset-0 bg-slate-900/95 z-[100] flex items-center justify-center p-4 no-print">
+  <div class="bg-white rounded-2xl shadow-2xl max-w-sm w-full p-6 space-y-4 text-center">
+    <div class="text-3xl">🔒</div>
+    <h2 class="font-black text-lg text-slate-900">TWH DRC 部門存取密碼鎖</h2>
+    <p class="text-xs text-slate-500">請輸入部門密碼解鎖（關閉分頁後需重新輸入）</p>
+    <input id="simple-lock-input" type="password" onkeydown="if(event.key==='Enter') unlockSimplePageLock()" placeholder="輸入密碼..." class="w-full border border-slate-300 rounded-xl px-3.5 py-2.5 text-sm text-center font-bold" />
+    <button onclick="unlockSimplePageLock()" class="w-full bg-teal-600 hover:bg-teal-700 text-white font-black py-2.5 rounded-xl text-sm">解鎖進入</button>
+    <p id="simple-lock-error" class="text-xs text-rose-600 font-bold hidden">密碼錯誤，請再試一次。</p>
+  </div>
+</div>
+
 <!-- 頂部導航列 -->
 <header id="top-nav" class="bg-slate-900 text-white px-4 py-2.5 flex flex-wrap items-center justify-between gap-2 shadow-md no-print">
   <div class="flex items-center gap-3">
@@ -59,15 +71,15 @@
   import { getDatabase, ref, set, update, onValue, serverTimestamp } from "https://www.gstatic.com/firebasejs/10.12.2/firebase-database.js";
   import { getAuth, signInAnonymously, onAuthStateChanged } from "https://www.gstatic.com/firebasejs/10.12.2/firebase-auth.js";
 
-   const firebaseConfig = {
-  apiKey: "AIzaSyDA4TjAVPwAuDd_b-KdY5VkbChPYLcV6_c",
-  authDomain: "twh-drc-board.firebaseapp.com",
-  databaseURL: "https://twh-drc-board-default-rtdb.asia-southeast1.firebasedatabase.app",
-  projectId: "twh-drc-board",
-  storageBucket: "twh-drc-board.firebasestorage.app",
-  messagingSenderId: "379940569006",
-  appId: "1:379940569006:web:5ed11470c89b18aef8d23f"
-};
+  const firebaseConfig = {
+    apiKey: "YOUR_API_KEY",
+    authDomain: "YOUR_PROJECT_ID.firebaseapp.com",
+    databaseURL: "https://YOUR_PROJECT_ID-default-rtdb.asia-southeast1.firebasedatabase.app",
+    projectId: "YOUR_PROJECT_ID",
+    storageBucket: "YOUR_PROJECT_ID.appspot.com",
+    messagingSenderId: "YOUR_SENDER_ID",
+    appId: "YOUR_APP_ID"
+  };
 
   let db = null;
   let useFirebase = false;
@@ -410,7 +422,7 @@
         finalDate: "",
         reviewDone: false,
         finalDone: false,
-        exercises: exList.slice(0, 6), // 支援最多 6 個處方運動
+        exercises: exList.slice(0, 6),
         notes
       };
     });
@@ -489,7 +501,7 @@
         name,
         isAutoFallEdu: name.includes("預防跌倒教學"),
         isAdHoc: false,
-        status: "pending", // "pending" | "active" | "done"
+        status: "pending",
         startedAt: null,
         targetMin: countdownMin,
         durationMin: 0
@@ -629,7 +641,6 @@
     `;
   }
 
-  // gym-board 清晰雙段協助方式標籤
   function renderMobilityBadge(aidStr, sideStr) {
     const raw = (aidStr || "待評估").trim();
     let aidPart = raw;
@@ -662,7 +673,6 @@
     `;
   }
 
-  // 15 分鐘倒數格式化
   function getCountdownInfo(startedAt, targetMin = 15) {
     if (!startedAt) return { text: `${String(targetMin).padStart(2, "0")}:00`, isOvertime: false };
     const totalSec = (targetMin || 15) * 60;
@@ -827,7 +837,6 @@
 
     return `
       <div data-tv-card="true" class="bg-white rounded-xl shadow-sm border-2 ${cardBorderClass} p-3.5 flex flex-col justify-between relative transition min-h-[215px]">
-        <!-- 頂部：左上直接顯示負責治療師姓名（無 PT: 前綴）+ 右上徽章與跌倒三角 -->
         <div class="flex items-start justify-between gap-1.5 mb-1.5">
           <div>
             ${showPt ? `<span class="inline-block bg-slate-900 text-white font-black text-base px-2.5 py-0.5 rounded-md">${p.pt || "-"}</span>` : `<span class="inline-block h-6"></span>`}
@@ -844,7 +853,6 @@
           </div>
         </div>
 
-        <!-- 中部：高對比大字體遮罩姓名 + gym-board 雙段協助方式標籤 -->
         <div class="mb-2">
           <div class="flex items-baseline justify-between gap-2">
             <h2 class="text-2xl xl:text-[26px] font-black text-slate-950 tracking-wide leading-tight">${getDisplayName(p, true)}</h2>
@@ -853,7 +861,6 @@
           ${renderMobilityBadge(p.recommendedAid, p.side)}
         </div>
 
-        <!-- 4 個運動進度格（15分鐘預倒數） -->
         <div class="grid grid-cols-2 gap-1.5 mb-2">
           ${(assign.exercises || []).map((ex, idx) => {
             if (!ex.name) return `<div class="bg-slate-100 text-slate-400 text-xs rounded p-1.5 text-center border border-slate-200">-</div>`;
@@ -880,7 +887,6 @@
           }).join("")}
         </div>
 
-        <!-- 底部：左下固定號碼 -->
         <div class="flex items-center justify-between pt-1 border-t border-slate-100">
           <span class="px-3 py-0.5 rounded font-black text-lg ${slotColor}">${String(slotNum).padStart(2, "0")}</span>
           <a href="?session=${activeSess}&slot=${slotNum}" class="text-xs text-slate-400 hover:text-teal-600 font-bold no-print">模擬掃描 QR →</a>
@@ -1366,7 +1372,6 @@
               </div>
             ` : ""}
 
-            <!-- 今日 4 個運動進度 -->
             <div class="space-y-2 pt-1">
               <div class="text-xs font-black text-slate-500 uppercase">今日執行運動（預倒數 ${defaultMin} 分鐘，點擊切換進度）</div>
               ${(assign.exercises || []).map((ex, idx) => {
@@ -1394,7 +1399,6 @@
               }).join("")}
             </div>
 
-            <!-- 從治療師 5-6 個備選處方中快速替換 -->
             ${(p.exercises && p.exercises.length > 4) ? `
               <div class="bg-teal-50 border border-teal-200 rounded-xl p-3 space-y-1.5">
                 <div class="text-xs font-black text-teal-900">🔄 治療師備選處方庫（共 ${p.exercises.length} 項，點選替換今日項目）：</div>
@@ -1406,7 +1410,6 @@
               </div>
             ` : ""}
 
-            <!-- 臨時進行不在治療師處方的運動（點選或手動輸入） -->
             <div class="bg-slate-100 border border-slate-300 rounded-xl p-3 space-y-2">
               <div class="text-xs font-black text-slate-800">➕ 進行處方以外運動（從庫點選或手動輸入）：</div>
               <div class="flex gap-1.5">
@@ -1427,7 +1430,7 @@
   }
 
   // =========================================================================
-  // 13. 視圖 5：完整「⚙️ 系統設定頁 (?view=settings)」(含雙色 QR 列印、CMS 範本、運動庫、治療師電郵)
+  // 13. 視圖 5：完整「⚙️ 系統設定頁 (?view=settings)」
   // =========================================================================
   function renderSettingsView() {
     const defaultMin = state.settings?.defaultCountdownMin || 15;
@@ -1436,7 +1439,6 @@
 
     return `
       <div class="space-y-6">
-        <!-- 區塊 1：全局倒數時間 & 治療師電郵設定 -->
         <div class="grid grid-cols-1 lg:grid-cols-2 gap-4">
           <div class="bg-white rounded-xl p-4 shadow-sm space-y-3">
             <h3 class="font-black text-base text-slate-900">⏱️ 計時器與連線狀態設定</h3>
@@ -1463,7 +1465,6 @@
             </div>
           </div>
 
-          <!-- 治療師與自動 Email 設定 -->
           <div class="bg-white rounded-xl p-4 shadow-sm space-y-3">
             <h3 class="font-black text-base text-slate-900">👨‍⚕️ 負責治療師與收工自動 Email 名單</h3>
             <div class="space-y-2 text-xs">
@@ -1482,7 +1483,6 @@
           </div>
         </div>
 
-        <!-- 區塊 2：CMS Documentation 預設字眼範本編輯 + 運動庫管理 -->
         <div class="grid grid-cols-1 lg:grid-cols-2 gap-4">
           <div class="bg-white rounded-xl p-4 shadow-sm space-y-2.5">
             <h3 class="font-black text-base text-slate-900">📝 CMS Documentation 預設字眼範本</h3>
@@ -1518,7 +1518,6 @@
           </div>
         </div>
 
-        <!-- 區塊 3：收納於設定頁的「首節 & 次節 1-15 號雙色底紙 QR Code 列印」 -->
         <div class="bg-white rounded-xl p-4 shadow-sm space-y-4">
           <div class="flex items-center justify-between no-print">
             <div>
@@ -1691,13 +1690,11 @@
     saveState(updates);
   };
 
-  // QR 頁面替換備選處方或加入臨時處方外運動
   window.quickSwapInExercise = (sessNum, slotIdx, exName, isAdHoc) => {
     const sessKey = sessNum === 1 ? "session1" : "session2";
     const assign = state.todaySchedule?.[sessKey]?.slots?.[slotIdx];
     if (!assign) return;
 
-    // 優先填入空格或未開始的最後一格
     let targetIdx = assign.exercises.findIndex(e => !e.name);
     if (targetIdx === -1) {
       for (let i = assign.exercises.length - 1; i >= 0; i--) {
@@ -1729,7 +1726,6 @@
     input.value = "";
   };
 
-  // BP/P 記錄與手動調整倒數分鐘彈窗
   window.openBpTimerModal = (sessNum, isRenal, slotIdx, exIdx) => {
     const sessKey = sessNum === 1 ? "session1" : "session2";
     const groupKey = isRenal ? "renal" : "slots";
@@ -1793,7 +1789,6 @@
     saveState({ [`todaySchedule/${sessKey}/${groupKey}/${slotIdx}`]: assign });
   };
 
-  // 生成單一病人英文 CMS 文本（套用設定頁範本）
   function buildCmsTextForPatient(pid) {
     const p = state.patients[pid];
     if (!p) return "";
@@ -1856,7 +1851,6 @@
     window.location.href = `mailto:${toEmail}?subject=${subject}&body=${body}`;
   };
 
-  // 設定頁儲存動作
   window.saveDefaultCountdown = () => {
     const val = Math.max(1, parseInt(document.getElementById("set-countdown-min").value || "15", 10));
     state.settings.defaultCountdownMin = val;
@@ -2236,7 +2230,6 @@
           </div>
         </div>
 
-        <!-- 6 個備選運動處方（日常自動帶入前 4 項，其餘供 QR 頁彈性替換） -->
         <div class="space-y-2 text-xs">
           <label class="font-black block">備選運動處方庫（共 6 格，日常預設帶入前 4 項，第 5–6 項供現場彈性替換）：</label>
           <div class="grid grid-cols-2 sm:grid-cols-3 gap-2">
@@ -2350,7 +2343,39 @@
   };
 
   // =========================================================================
-  // 16. 主渲染引擎與 15 分鐘實時倒數檢查（夠鐘自動觸發大電視紅框）
+  // 16. 網頁存取密碼鎖 (SHA-256 驗證密碼: 25898293)
+  // =========================================================================
+  const SIMPLE_LOCK_SESSION_KEY = "TWH_DRC_SIMPLE_PAGE_UNLOCKED";
+  // 對應密碼 "25898293" 之 SHA-256 雜湊值
+  const EXPECTED_PASS_HASH = "8e1c8321b5be6380b617b89c1426630c5a5d4b6a1529e31f10899fe940c7a508";
+
+  async function sha256Hex(text) {
+    const buf = await window.crypto.subtle.digest("SHA-256", new TextEncoder().encode(text));
+    return Array.from(new Uint8Array(buf)).map(b => b.toString(16).padStart(2, "0")).join("");
+  }
+
+  function syncSimpleLockOverlay() {
+    const overlay = document.getElementById("page-lock-overlay");
+    if (!overlay) return;
+    const unlocked = sessionStorage.getItem(SIMPLE_LOCK_SESSION_KEY) === "1";
+    overlay.style.display = unlocked ? "none" : "flex";
+  }
+
+  window.unlockSimplePageLock = async () => {
+    const input = document.getElementById("simple-lock-input");
+    const errEl = document.getElementById("simple-lock-error");
+    const digest = await sha256Hex((input?.value || "").trim());
+    if (digest === EXPECTED_PASS_HASH) {
+      sessionStorage.setItem(SIMPLE_LOCK_SESSION_KEY, "1");
+      if (errEl) errEl.classList.add("hidden");
+      syncSimpleLockOverlay();
+    } else if (errEl) {
+      errEl.classList.remove("hidden");
+    }
+  };
+
+  // =========================================================================
+  // 17. 主渲染引擎與 15 分鐘實時倒數檢查（夠鐘自動觸發大電視紅框）
   // =========================================================================
   function render() {
     updateNavHighlight();
@@ -2385,12 +2410,12 @@
       }
     });
 
-    // 若在當秒剛好跨過 15 分鐘夠鐘線，重新渲染讓大電視卡片外框變紅閃爍
     if (newlyOvertime && currentView === "tv") {
       render();
     }
   }, 1000);
 
+  syncSimpleLockOverlay();
   render();
 </script>
 </body>
