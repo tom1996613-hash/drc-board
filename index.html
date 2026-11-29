@@ -31,7 +31,7 @@
 </head>
 <body class="text-slate-800">
 
-<!-- 網頁存取與全名解密密碼鎖遮罩 (SHA-256 + AES-256 同步解鎖) -->
+<!-- 網頁存取與全名解密密碼鎖遮罩 -->
 <div id="page-lock-overlay" class="fixed inset-0 bg-slate-900/95 z-[100] flex items-center justify-center p-4 no-print">
   <div class="bg-white rounded-2xl shadow-2xl max-w-sm w-full p-6 space-y-4 text-center">
     <div class="text-3xl">🔒</div>
@@ -63,7 +63,7 @@
 
 <!-- 彈窗容器 -->
 <div id="modal-backdrop" class="fixed inset-0 bg-slate-900/60 backdrop-blur-sm hidden items-center justify-center z-50 p-4 no-print">
-  <div id="modal-box" class="bg-white rounded-xl shadow-2xl max-w-3xl w-full max-h-[92vh] overflow-y-auto p-5"></div>
+  <div id="modal-box" class="bg-white rounded-xl shadow-2xl max-w-4xl w-full max-h-[92vh] overflow-y-auto p-5"></div>
 </div>
 
 <script type="module">
@@ -119,9 +119,9 @@
   }
 
   // =========================================================================
-  // 2. 狀態與視圖變數前置宣告（避免 TDZ 錯誤，全檔唯一宣告）
+  // 2. 狀態與視圖變數前置宣告（避免 TDZ 錯誤）
   // =========================================================================
-  const LOCAL_STATE_KEY = "TWH_DRC_SYSTEM_STATE_V6";
+  const LOCAL_STATE_KEY = "TWH_DRC_SYSTEM_STATE_V7";
   const USB_MAP_STORAGE_KEY = "TWH_DRC_LOCAL_NAME_MAP_V2";
   const SESSION_PWD_KEY = "TWH_DRC_SESSION_MASTER_PWD";
   const SIMPLE_LOCK_SESSION_KEY = "TWH_DRC_SIMPLE_PAGE_UNLOCKED";
@@ -133,13 +133,40 @@
   let qrSlot = parseInt(urlParams.get("slot") || "1", 10);
   let adminSelectedSession = 1;
   let adminTab = "today";
+  let weeklySelectedDow = getDefaultWorkDow();
   let libCollapsedState = {};
 
   let localNameMap = JSON.parse(localStorage.getItem(USB_MAP_STORAGE_KEY) || "{}");
   let state = null;
 
+  function getDefaultWorkDow() {
+    const d = new Date().getDay();
+    return (d >= 1 && d <= 5) ? d : 1;
+  }
+
+  function formatDateWithWeekday(dateStr) {
+    const base = dateStr || new Date().toISOString().split("T")[0];
+    const parts = base.split("-").map(Number);
+    if (parts.length !== 3) return base;
+    const dt = new Date(parts[0], parts[1] - 1, parts[2]);
+    const wk = ["日", "一", "二", "三", "四", "五", "六"][dt.getDay()];
+    return `${base} (${wk})`;
+  }
+
+  function getActualDateForDow(targetDow) {
+    const now = new Date();
+    const curDow = now.getDay() || 7;
+    const diff = targetDow - curDow;
+    const target = new Date(now.getFullYear(), now.getMonth(), now.getDate() + diff);
+    const yyyy = target.getFullYear();
+    const mm = String(target.getMonth() + 1).padStart(2, "0");
+    const dd = String(target.getDate()).padStart(2, "0");
+    const wk = ["日", "一", "二", "三", "四", "五", "六"][target.getDay()];
+    return `${yyyy}-${mm}-${dd} (${wk})`;
+  }
+
   // =========================================================================
-  // 3. 運動、電療與痛症控制項目庫 (follow gym-board 結構)
+  // 3. 運動、電療與痛症控制項目庫 + gym-board 語法翻譯 Logic
   // =========================================================================
   function createDefaultExerciseLibrary() {
     const rawCats = {
@@ -281,6 +308,56 @@
     return lib;
   }
 
+  // gym-board 語法翻譯邏輯：將中英混合運動／電療／部位詞彙轉譯為標準英文復康語句
+  function translateExerciseToGymBoardEnglish(rawName) {
+    if (!rawName) return "as prescribed";
+    let text = rawName.trim();
+    const phraseMap = [
+      ["預防跌倒教學", "Fall prevention education"],
+      ["坐企", "Sit-to-stand training"],
+      ["起床訓練", "Bed mobility and transfer training"],
+      ["拱橋", "Bridging exercise"],
+      ["推波", "Gym ball reaching and pushing exercise"],
+      ["推手", "Upper limb pushing exercise"],
+      ["拉筋", "Stretching exercise"],
+      ["企枱", "Standing training"],
+      ["企台", "Standing training"],
+      ["斜板", "Tilt/incline board"],
+      ["練平衡", "Dynamic balance training"],
+      ["平衡", "Balance training"],
+      ["吊慢跑步", "Supported slow jogging"],
+      ["吊跑步", "Supported gait training"],
+      ["跑步機", "Treadmill walking"],
+      ["爬山", "Stair/incline climbing"],
+      ["治療師行", "Therapist-supervised gait training"],
+      ["治療師手法", "Manual therapy"],
+      ["震震", "Vibration therapy"],
+      ["熱", "Hot pack therapy"],
+      ["IFT", "Interferential therapy (IFT)"],
+      ["tDCS", "Transcranial direct current stimulation (tDCS)"],
+      ["stiwell", "Stiwell electrical stimulation"],
+      ["STIWELL", "Stiwell electrical stimulation"],
+      ["shock wave", "Shockwave therapy"],
+      ["左", "left"],
+      ["右", "right"],
+      ["雙膝", "bilateral knees"],
+      ["手腕", "wrist"],
+      ["手指", "fingers"],
+      ["肩", "shoulder"],
+      ["膝", "knee"],
+      ["腳", "lower limb"],
+      ["手", "upper limb"]
+    ];
+
+    for (const [zh, en] of phraseMap) {
+      if (text.includes(zh) && !/^[A-Za-z0-9\s\(\)\-\+\/]+$/.test(text)) {
+        if (zh === text) return en;
+        text = text.replaceAll(zh, en + " ");
+      }
+    }
+    return text.replace(/\s+/g, " ").trim();
+  }
+
   function getExerciseMeta(exName) {
     const fallbackMin = (state && state.settings && state.settings.defaultCountdownMin) ? state.settings.defaultCountdownMin : 15;
     if (!exName) return { name: "", desc: "as prescribed", min: fallbackMin, category: "一般" };
@@ -288,11 +365,16 @@
     for (const [cat, items] of Object.entries(lib)) {
       const found = (items || []).find(item => (typeof item === "string" ? item : item.name) === exName);
       if (found) {
-        if (typeof found === "string") return { name: found, desc: found, min: fallbackMin, category: cat };
-        return { name: found.name, desc: found.desc || found.name, min: found.min || fallbackMin, category: cat };
+        if (typeof found === "string") return { name: found, desc: translateExerciseToGymBoardEnglish(found), min: fallbackMin, category: cat };
+        return {
+          name: found.name,
+          desc: (found.desc && found.desc.trim()) ? found.desc.trim() : translateExerciseToGymBoardEnglish(found.name),
+          min: found.min || fallbackMin,
+          category: cat
+        };
       }
     }
-    return { name: exName, desc: exName, min: fallbackMin, category: "自訂" };
+    return { name: exName, desc: translateExerciseToGymBoardEnglish(exName), min: fallbackMin, category: "自訂" };
   }
 
   function getAllExerciseOptions() {
@@ -308,7 +390,7 @@
   }
 
   // =========================================================================
-  // 4. 端對端零知識密碼加密引擎 (預加密保險庫 - 原始碼零真實全名)
+  // 4. 端對端零知識密碼加密引擎
   // =========================================================================
   const PRE_ENCRYPTED_VAULT = {
     salt: "p/M3tR8sK2x9vL4nQ7wZ1A==",
@@ -465,8 +547,16 @@
   }
 
   // =========================================================================
-  // 5. 去識別化初始資料庫種子 (含性別 M/F 與 gym-board 協助結構)
+  // 5. 去識別化初始資料庫種子 (含三階段評估紀錄與週五下週預排結構)
   // =========================================================================
+  function createEmptyStageRecords() {
+    return {
+      stage1: { label: "第一階段 (Initial / Pre)", mwt10: "", mwt6Dist: "", mwt6Spo2: "", mwt6Hr: "", mwt6PostBp: "", mwt6Rpe: "", mwt6Note: "", tug: "", dtug: "" },
+      stage2: { label: "第二階段 (Mid / Review)", mwt10: "", mwt6Dist: "", mwt6Spo2: "", mwt6Hr: "", mwt6PostBp: "", mwt6Rpe: "", mwt6Note: "", tug: "", dtug: "" },
+      stage3: { label: "第三階段 (Discharge / Post)", mwt10: "", mwt6Dist: "", mwt6Spo2: "", mwt6Hr: "", mwt6PostBp: "", mwt6Rpe: "", mwt6Note: "", tug: "", dtug: "" }
+    };
+  }
+
   function buildInitialSeedData() {
     const maskedPatients = [
       ["沈X玲", "F", "active", [1,3,5], false, "梁", "L", "1A", "Stick", ["Gaiter"], 1, false, ["OB腳", "Nustep", "沙包", "小單車"], "不趴低，不大動作郁左手", false],
@@ -575,6 +665,7 @@
         aidExtras: Array.isArray(aidExtras) ? aidExtras : [],
         fallRiskCount,
         fallEduCompleted: fallRiskCount > 0 ? true : false,
+        needsEval: status === "new",
         smartRehab,
         reviewDate: "",
         finalDate: "",
@@ -582,22 +673,43 @@
         finalDone: false,
         exercises: exList.slice(0, 6),
         notes,
-        noteQrOnly: Boolean(noteQrOnly)
+        noteQrOnly: Boolean(noteQrOnly),
+        outcomeStages: createEmptyStageRecords()
+      };
+    });
+
+    const weeklyDraft = {};
+    [1, 2, 3, 4, 5].forEach(d => {
+      const cands = Object.values(patients).filter(p => (p.status === "active" || p.status === "new") && p.days.includes(d));
+      const reg = cands.filter(p => !p.isRenal);
+      const half = Math.ceil(reg.length / 2);
+      const makeRows = (arr) => arr.map((p, i) => ({
+        slot: i + 1,
+        patientId: p.id,
+        actionFlag: p.status === "new" ? "eval" : "regular"
+      }));
+      weeklyDraft[d] = {
+        session1: makeRows(reg.slice(0, half)),
+        session2: makeRows(reg.slice(half))
       };
     });
 
     const todayStr = new Date().toISOString().split("T")[0];
-    const dow = new Date().getDay();
-    const targetDow = (dow >= 1 && dow <= 5) ? dow : 1;
-    const todayCandidates = Object.values(patients).filter(p => (p.status === "active" || p.status === "new") && p.days.includes(targetDow));
-    const regularCands = todayCandidates.filter(p => !p.isRenal);
-    const renalCands = todayCandidates.filter(p => p.isRenal);
+    const targetDow = getDefaultWorkDow();
+    const todayDraft = weeklyDraft[targetDow] || { session1: [], session2: [] };
+    const renalCands = Object.values(patients).filter(p => (p.status === "active" || p.status === "new") && p.days.includes(targetDow) && p.isRenal);
 
-    const buildSessionSlots = (list, renalList) => {
+    const buildSessionFromDraft = (rows, renalList) => {
       const slots = {};
-      for (let i = 1; i <= 15; i++) slots[i] = list[i - 1] ? createSlotAssignment(list[i - 1], 15) : null;
+      for (let i = 1; i <= 15; i++) {
+        const item = rows[i - 1];
+        slots[i] = (item && item.patientId && patients[item.patientId]) ? createSlotAssignment(patients[item.patientId], 15) : null;
+      }
       const renal = {};
-      for (let r = 1; r <= 2; r++) renal[r] = renalList[r - 1] ? createSlotAssignment(renalList[r - 1], 15) : null;
+      for (let r = 1; r <= 2; r++) {
+        const rp = renalList[r - 1];
+        renal[r] = rp ? createSlotAssignment(rp, 15) : null;
+      }
       return { slots, renal };
     };
 
@@ -618,10 +730,11 @@
       encryptedNameVault: PRE_ENCRYPTED_VAULT,
       exerciseLibrary: createDefaultExerciseLibrary(),
       patients,
+      weeklyDraft,
       todaySchedule: {
         date: todayStr,
-        session1: buildSessionSlots(regularCands.slice(0, 10), renalCands.slice(0, 1)),
-        session2: buildSessionSlots(regularCands.slice(10, 20), renalCands.slice(1, 2))
+        session1: buildSessionFromDraft(todayDraft.session1 || [], renalCands.slice(0, 1)),
+        session2: buildSessionFromDraft(todayDraft.session2 || [], renalCands.slice(1, 2))
       },
       caseConference: { meetingDate: "", patientIds: [] },
       docChecklist: {}
@@ -657,7 +770,6 @@
     };
   }
 
-  // 初始化 state（此時所有函式與常數均已就緒）
   state = JSON.parse(localStorage.getItem(LOCAL_STATE_KEY) || "null") || buildInitialSeedData();
 
   // =========================================================================
@@ -674,6 +786,7 @@
         therapists: Array.isArray(raw.settings?.therapists) ? raw.settings.therapists : base.settings.therapists
       },
       exerciseLibrary: raw.exerciseLibrary || base.exerciseLibrary,
+      weeklyDraft: raw.weeklyDraft || base.weeklyDraft,
       patients: raw.patients || {},
       docChecklist: raw.docChecklist || {},
       caseConference: {
@@ -690,6 +803,7 @@
       if (!p.affectedSide) p.affectedSide = "無";
       if (!p.assistLevel) p.assistLevel = "SBA";
       if (!p.aidType) p.aidType = "Unaided";
+      if (!p.outcomeStages) p.outcomeStages = createEmptyStageRecords();
     });
 
     ["session1", "session2"].forEach(sk => {
@@ -788,7 +902,7 @@
   }
 
   // =========================================================================
-  // 7. 輔助元件：治療師分色、多層外圈三角、15分鐘倒數、gym-board 協助方式
+  // 7. 輔助元件
   // =========================================================================
   function getTherapistBadgeClass(ptName) {
     const palette = [
@@ -825,9 +939,23 @@
     `;
   }
 
+  function renderAffectedSideChip(side) {
+    if (!side || side === "無") return "";
+    if (side === "L") {
+      return `<span class="inline-flex items-center rounded border border-slate-300 bg-white overflow-hidden font-black text-[11px]" title="左患側、右正常"><span class="px-1 py-0.5 bg-rose-100 text-rose-700">左</span><span class="px-1 py-0.5 bg-emerald-100 text-emerald-700">右</span><span class="px-1 py-0.5 bg-slate-800 text-white">L</span></span>`;
+    }
+    if (side === "R") {
+      return `<span class="inline-flex items-center rounded border border-slate-300 bg-white overflow-hidden font-black text-[11px]" title="左正常、右患側"><span class="px-1 py-0.5 bg-emerald-100 text-emerald-700">左</span><span class="px-1 py-0.5 bg-rose-100 text-rose-700">右</span><span class="px-1 py-0.5 bg-slate-800 text-white">R</span></span>`;
+    }
+    if (side === "Bi") {
+      return `<span class="inline-flex items-center rounded border border-rose-300 bg-white overflow-hidden font-black text-[11px]" title="雙側患側"><span class="px-1 py-0.5 bg-rose-100 text-rose-700">左</span><span class="px-1 py-0.5 bg-rose-100 text-rose-700">右</span><span class="px-1 py-0.5 bg-rose-700 text-white">Bi</span></span>`;
+    }
+    return "";
+  }
+
   function formatMobilitySummary(p) {
     if (!p) return "";
-    const sideLabel = p.affectedSide && p.affectedSide !== "無" ? `患側:${p.affectedSide}` : "";
+    const sideLabel = (p.affectedSide && p.affectedSide !== "無") ? `患側:${p.affectedSide}` : "";
     const aidLabel = p.aidType || "Unaided";
     const extras = Array.isArray(p.aidExtras) && p.aidExtras.length ? `+${p.aidExtras.join("/")}` : "";
     const assistLabel = p.assistLevel || "";
@@ -836,25 +964,21 @@
 
   function renderInlineMobilityBadge(p) {
     if (!p) return "";
-    const side = p.affectedSide || "無";
     const aid = p.aidType || "Unaided";
     const extras = Array.isArray(p.aidExtras) && p.aidExtras.length ? ` (${p.aidExtras.join("+")})` : "";
     const assist = p.assistLevel || "SBA";
-    const sideChip = side === "L"
-      ? `<span class="px-1.5 py-0.5 rounded bg-emerald-100 text-emerald-800 border border-emerald-300 font-black">健右·患左</span>`
-      : side === "R"
-        ? `<span class="px-1.5 py-0.5 rounded bg-rose-100 text-rose-800 border border-rose-300 font-black">健左·患右</span>`
-        : side === "Bi"
-          ? `<span class="px-1.5 py-0.5 rounded bg-rose-100 text-rose-800 border border-rose-300 font-black">雙側</span>`
-          : `<span class="px-1.5 py-0.5 rounded bg-slate-100 text-slate-700 border border-slate-300 font-bold">無患側</span>`;
-
     return `
       <span class="inline-flex items-center flex-wrap gap-1 text-[11px] align-middle">
-        ${sideChip}
+        ${renderAffectedSideChip(p.affectedSide)}
         <span class="px-1.5 py-0.5 rounded bg-slate-800 text-white font-black">${aid}${extras}</span>
         <span class="px-1.5 py-0.5 rounded bg-amber-100 text-amber-900 border border-amber-300 font-black">${assist}</span>
       </span>
     `;
+  }
+
+  function shouldShowStageEvalButton(p) {
+    if (!p) return false;
+    return p.status === "new" || p.status === "graduated" || Boolean(p.reviewDate) || Boolean(p.needsEval);
   }
 
   function getCountdownInfo(startedAt, targetMin = 15) {
@@ -931,6 +1055,7 @@
     const sessKey = activeSess === 1 ? "session1" : "session2";
     const sessObj = state.todaySchedule?.[sessKey] || { slots: {}, renal: {} };
     const showPt = state.settings?.showPtOnTv !== false;
+    const dateDisplay = formatDateWithWeekday(state.todaySchedule?.date);
 
     const sessTheme = activeSess === 1
       ? { badge: "bg-sky-600 text-white", border: "border-sky-500", label: "第一節 (09:30 - 10:40)" }
@@ -952,9 +1077,9 @@
     return `
       <div class="space-y-3.5">
         <div class="bg-white rounded-xl p-3 shadow-sm border-l-8 ${sessTheme.border} flex flex-wrap items-center justify-between gap-3">
-          <div class="flex items-center gap-3">
+          <div class="flex items-center gap-3 flex-wrap">
             <span class="px-3.5 py-1.5 rounded-lg font-black text-lg ${sessTheme.badge}">${sessTheme.label}</span>
-            <span class="text-slate-600 font-bold text-base">日期：${state.todaySchedule?.date || ""}</span>
+            <span class="text-slate-700 font-black text-base">當日日期：${dateDisplay}</span>
             <span id="live-clock" class="font-mono font-black text-2xl text-slate-900"></span>
           </div>
           <div class="flex items-center gap-2 no-print">
@@ -982,14 +1107,17 @@
 
   function renderTvCard(slotNum, assign, p, showPt, activeSess, isRenalSlot) {
     const slotColor = activeSess === 1 ? "bg-sky-700 text-white" : "bg-amber-500 text-slate-950";
+    const formattedSlot = String(slotNum).padStart(2, "0");
+
     if (!assign || !p) {
       return `
-        <div class="bg-white/60 border-2 border-dashed border-slate-300 rounded-xl p-3 flex flex-col justify-between min-h-[225px]">
-          <span class="text-xs text-slate-400 font-bold">空置號碼位</span>
-          <div class="text-center text-slate-400 font-bold text-base">待安排病人</div>
-          <div class="flex justify-between items-end">
-            <span class="px-3 py-0.5 rounded font-black text-lg ${slotColor}">${String(slotNum).padStart(2, "0")}</span>
+        <div class="bg-white/60 border-2 border-dashed border-slate-300 rounded-xl p-3 flex flex-col justify-between min-h-[240px]">
+          <div class="flex items-center gap-1.5">
+            <span class="px-2.5 py-0.5 rounded font-black text-sm ${slotColor}">${formattedSlot}</span>
+            <span class="text-xs text-slate-400 font-bold">空置號碼位</span>
           </div>
+          <div class="text-center text-slate-400 font-bold text-base my-auto">待安排病人</div>
+          <div class="h-1"></div>
         </div>
       `;
     }
@@ -1012,11 +1140,12 @@
           : "border-slate-200";
 
     return `
-      <div data-tv-card="true" class="bg-white rounded-xl shadow-sm border-2 ${cardBorderClass} p-3 flex flex-col justify-between relative transition min-h-[225px]">
+      <div data-tv-card="true" class="bg-white rounded-xl shadow-sm border-2 ${cardBorderClass} p-3 flex flex-col justify-between relative transition min-h-[240px]">
         <div>
-          <div class="flex items-start justify-between gap-1 mb-1">
-            <div>
-              ${showPt ? `<span class="inline-block ${getTherapistBadgeClass(p.pt)} font-black text-sm px-2.5 py-0.5 rounded-md">${p.pt || "-"}</span>` : `<span class="inline-block h-6"></span>`}
+          <div class="flex items-start justify-between gap-1 mb-1.5">
+            <div class="flex items-center gap-1.5">
+              <span class="px-2.5 py-0.5 rounded-md font-black text-sm ${slotColor}">${formattedSlot}</span>
+              ${showPt ? `<span class="inline-block ${getTherapistBadgeClass(p.pt)} font-black text-sm px-2.5 py-0.5 rounded-md">${p.pt || "-"}</span>` : ""}
             </div>
             <div class="flex items-center gap-1 flex-wrap justify-end">
               ${p.status === "new" ? `<span class="bg-emerald-600 text-white text-[11px] font-black px-1.5 py-0.5 rounded">NEW</span>` : ""}
@@ -1036,12 +1165,12 @@
             ${isAway ? `<span class="bg-amber-100 text-amber-950 border border-amber-400 text-[11px] font-black px-1.5 py-0.5 rounded">暫離:${assign.awayStatus}</span>` : ""}
           </div>
 
-          ${showNoteOnTv ? `<div class="text-[11px] font-bold text-rose-700 bg-rose-50 border border-rose-200 rounded px-2 py-0.5 mb-1.5 truncate" title="${p.notes}">⚠️ ${p.notes}</div>` : ""}
+          ${showNoteOnTv ? `<div class="text-xs font-bold text-rose-700 bg-rose-50 border border-rose-200 rounded px-2 py-0.5 mb-1.5 truncate" title="${p.notes}">⚠️ ${p.notes}</div>` : ""}
         </div>
 
-        <div class="grid grid-cols-2 sm:grid-cols-3 gap-1 mb-1.5">
+        <div class="grid grid-cols-2 sm:grid-cols-3 gap-1.5">
           ${exList.map((ex, idx) => {
-            if (!ex.name) return `<div class="bg-slate-100 text-slate-400 text-[11px] rounded px-1.5 py-1 text-center border border-slate-200">-</div>`;
+            if (!ex.name) return `<div class="bg-slate-100 text-slate-400 text-xs rounded-lg px-2 py-1.5 text-center border border-slate-200">-</div>`;
             const tMin = ex.targetMin || defaultMin;
             const cd = ex.status === "active" ? getCountdownInfo(ex.startedAt, tMin) : null;
             const exStyle = ex.status === "done"
@@ -1052,22 +1181,17 @@
                   ? "bg-red-50 text-red-900 border-red-300 font-bold"
                   : "bg-slate-100 text-slate-900 border-slate-300 font-bold";
             const timerHtml = ex.status === "active" && ex.startedAt
-              ? `<span class="live-ex-countdown font-mono text-[10px] bg-black/15 px-1 rounded ml-0.5 shrink-0" data-started="${ex.startedAt}" data-target-min="${tMin}">${cd.text}</span>`
+              ? `<span class="live-ex-countdown font-mono text-[11px] bg-black/15 px-1 rounded ml-1 shrink-0" data-started="${ex.startedAt}" data-target-min="${tMin}">${cd.text}</span>`
               : ex.status === "done" && ex.durationMin
-                ? `<span class="text-[10px] opacity-90 ml-0.5 shrink-0">(${ex.durationMin}m)</span>`
+                ? `<span class="text-[11px] opacity-90 ml-1 shrink-0">(${ex.durationMin}m)</span>`
                 : "";
             return `
-              <div class="rounded px-1.5 py-1 text-[11px] border ${exStyle} flex items-center justify-between gap-0.5 overflow-hidden" title="${ex.name}">
+              <div class="rounded-lg px-2 py-1.5 text-xs border ${exStyle} flex items-center justify-between gap-1 overflow-hidden" title="${ex.name}">
                 <span class="truncate ${ex.status === 'done' ? 'line-through' : ''}">${ex.status === "done" ? "✓" : ex.status === "active" ? "▶" : `${idx + 1}.`} ${ex.name}</span>
                 ${timerHtml}
               </div>
             `;
           }).join("")}
-        </div>
-
-        <div class="flex items-center justify-between pt-1 border-t border-slate-100">
-          <span class="px-2.5 py-0.5 rounded font-black text-base ${slotColor}">${String(slotNum).padStart(2, "0")}</span>
-          <a href="?session=${activeSess}&slot=${slotNum}" class="text-[11px] text-slate-400 hover:text-teal-600 font-bold no-print">QR →</a>
         </div>
       </div>
     `;
@@ -1090,9 +1214,10 @@
 
         <div class="flex flex-wrap items-center justify-between gap-2 border-b border-slate-300 pb-2">
           <div class="flex flex-wrap gap-1.5">
-            <button onclick="setAdminTab('today')" class="px-3.5 py-2 rounded-lg font-bold text-sm ${adminTab === 'today' ? 'bg-teal-600 text-white' : 'bg-white text-slate-700'}">📅 今日兩節排程與運動</button>
-            <button onclick="setAdminTab('weekly')" class="px-3.5 py-2 rounded-lg font-bold text-sm ${adminTab === 'weekly' ? 'bg-teal-600 text-white' : 'bg-white text-slate-700'}">🗓️ 星期五下週預排精靈</button>
-            <button onclick="setAdminTab('patients')" class="px-3.5 py-2 rounded-lg font-bold text-sm ${adminTab === 'patients' ? 'bg-teal-600 text-white' : 'bg-white text-slate-700'}">👥 病人總庫 (6項處方/跌倒評)</button>
+            <button onclick="setAdminTab('today')" class="px-3.5 py-2 rounded-lg font-bold text-sm ${adminTab === 'today' ? 'bg-teal-600 text-white' : 'bg-white text-slate-700'}">📅 今日兩節排程 (${formatDateWithWeekday(state.todaySchedule?.date)})</button>
+            <button onclick="setAdminTab('qr_preview')" class="px-3.5 py-2 rounded-lg font-bold text-sm ${adminTab === 'qr_preview' ? 'bg-teal-600 text-white' : 'bg-white text-slate-700'}">🔍 QR 預看</button>
+            <button onclick="setAdminTab('weekly')" class="px-3.5 py-2 rounded-lg font-bold text-sm ${adminTab === 'weekly' ? 'bg-teal-600 text-white' : 'bg-white text-slate-700'}">🗓️ 星期五下週預排</button>
+            <button onclick="setAdminTab('patients')" class="px-3.5 py-2 rounded-lg font-bold text-sm ${adminTab === 'patients' ? 'bg-teal-600 text-white' : 'bg-white text-slate-700'}">👥 病人總庫</button>
             <button onclick="setAdminTab('checklist')" class="px-3.5 py-2 rounded-lg font-bold text-sm ${adminTab === 'checklist' ? 'bg-teal-600 text-white' : 'bg-white text-slate-700'}">✅ 收工 Documentation & Email</button>
             <button onclick="setAdminTab('graduated')" class="px-3.5 py-2 rounded-lg font-bold text-sm ${adminTab === 'graduated' ? 'bg-teal-600 text-white' : 'bg-white text-slate-700'}">🎓 畢業生檔案庫</button>
           </div>
@@ -1102,6 +1227,7 @@
         </div>
 
         ${adminTab === "today" ? renderAdminTodayTab() : ""}
+        ${adminTab === "qr_preview" ? renderAdminQrPreviewTab() : ""}
         ${adminTab === "weekly" ? renderAdminWeeklyTab() : ""}
         ${adminTab === "patients" ? renderAdminPatientsTab() : ""}
         ${adminTab === "checklist" ? renderAdminChecklistTab() : ""}
@@ -1110,27 +1236,54 @@
     `;
   }
 
+  function renderAdminQrPreviewTab() {
+    return `
+      <div class="bg-white rounded-xl p-4 shadow-sm space-y-4">
+        <div class="flex flex-wrap items-center justify-between gap-2 border-b pb-3">
+          <div>
+            <h3 class="font-black text-base text-slate-900">🔍 治療師主控 · QR 預看與即時操作 (${formatDateWithWeekday(state.todaySchedule?.date)})</h3>
+            <p class="text-xs text-slate-500">可在此預覽並操作任何固定 QR 號碼位（01–15 號），支援 BP、階段紀錄與處方操作。</p>
+          </div>
+          <div class="flex flex-wrap items-center gap-2 text-xs">
+            <button onclick="setQrPreviewSession(1)" class="px-3 py-1.5 rounded-lg font-black ${qrSession === 1 ? 'bg-sky-600 text-white' : 'bg-slate-200 text-slate-700'}">第一節</button>
+            <button onclick="setQrPreviewSession(2)" class="px-3 py-1.5 rounded-lg font-black ${qrSession === 2 ? 'bg-amber-500 text-slate-950' : 'bg-slate-200 text-slate-700'}">第二節</button>
+            <div class="flex flex-wrap gap-1">
+              ${Array.from({ length: 15 }, (_, i) => i + 1).map(n => `
+                <button onclick="setQrPreviewSlot(${n})" class="px-2 py-1 rounded font-mono font-black ${qrSlot === n ? 'bg-slate-900 text-white' : 'bg-slate-100 text-slate-700 hover:bg-slate-200'}">${String(n).padStart(2, "0")}</button>
+              `).join("")}
+            </div>
+          </div>
+        </div>
+        ${renderQrSlotView()}
+      </div>
+    `;
+  }
+
+  window.setQrPreviewSession = (s) => { qrSession = s; render(); };
+  window.setQrPreviewSlot = (n) => { qrSlot = n; render(); };
+
   function renderAdminTodayTab() {
     const sessKey = adminSelectedSession === 1 ? "session1" : "session2";
     const sessObj = state.todaySchedule?.[sessKey] || { slots: {}, renal: {} };
-    const availablePatients = Object.values(state.patients).filter(p => p.status !== "graduated");
+    const dateDisplay = formatDateWithWeekday(state.todaySchedule?.date);
 
     let rowsHtml = "";
     for (let i = 1; i <= 15; i++) {
       const assign = sessObj.slots?.[i];
-      rowsHtml += renderAdminSlotRow(adminSelectedSession, false, i, assign, assign ? state.patients[assign.patientId] : null, availablePatients);
+      rowsHtml += renderAdminSlotRow(adminSelectedSession, false, i, assign, assign ? state.patients[assign.patientId] : null);
     }
 
     let renalRowsHtml = "";
     for (let r = 1; r <= 2; r++) {
       const assign = sessObj.renal?.[r];
-      renalRowsHtml += renderAdminSlotRow(adminSelectedSession, true, r, assign, assign ? state.patients[assign.patientId] : null, availablePatients.filter(x => x.isRenal));
+      renalRowsHtml += renderAdminSlotRow(adminSelectedSession, true, r, assign, assign ? state.patients[assign.patientId] : null);
     }
 
     return `
       <div class="space-y-4">
         <div class="flex flex-wrap items-center justify-between gap-2 bg-white p-3 rounded-xl shadow-sm">
-          <div class="flex items-center gap-2">
+          <div class="flex items-center gap-2 flex-wrap">
+            <span class="text-xs font-black bg-slate-100 text-slate-800 px-3 py-1.5 rounded-lg">📆 ${dateDisplay}</span>
             <button onclick="setAdminSession(1)" class="px-4 py-2 rounded-lg font-black text-sm ${adminSelectedSession === 1 ? 'bg-sky-600 text-white' : 'bg-slate-100 text-slate-700'}">第一節 (09:30-10:40)</button>
             <button onclick="setAdminSession(2)" class="px-4 py-2 rounded-lg font-black text-sm ${adminSelectedSession === 2 ? 'bg-amber-500 text-slate-950' : 'bg-slate-100 text-slate-700'}">第二節 (10:50-11:50)</button>
           </div>
@@ -1145,9 +1298,9 @@
             <thead>
               <tr class="bg-slate-800 text-white text-xs">
                 <th class="p-2.5 w-14">號碼</th>
-                <th class="p-2.5 w-60">病人與建議協助</th>
-                <th class="p-2.5 w-32">狀態 / BP監控</th>
-                <th class="p-2.5">今日最多 6 個運動 (預倒數 ${state.settings?.defaultCountdownMin || 15}m · 點擊切換進度)</th>
+                <th class="p-2.5 w-64">病人與建議協助</th>
+                <th class="p-2.5 w-36">狀態 / 記錄</th>
+                <th class="p-2.5">今日最多 6 個運動 (已完成需按「錯誤登記」才重設)</th>
                 <th class="p-2.5 w-32">操作</th>
               </tr>
             </thead>
@@ -1162,23 +1315,23 @@
     `;
   }
 
-  function renderAdminSlotRow(sessNum, isRenal, slotIdx, assign, p, candidateList) {
+  function renderAdminSlotRow(sessNum, isRenal, slotIdx, assign, p) {
     const slotLabel = isRenal ? `R${slotIdx}` : String(slotIdx).padStart(2, "0");
     if (!assign || !p) {
       return `
         <tr class="hover:bg-slate-50">
           <td class="p-2.5 font-black text-slate-500">${slotLabel} ${!isRenal && slotIdx > 12 ? '<span class="text-[10px] bg-slate-200 px-1 rounded">備</span>' : ''}</td>
           <td colspan="4" class="p-2.5">
-            <select onchange="assignPatientToSlot(${sessNum}, ${isRenal}, ${slotIdx}, this.value)" class="border border-slate-300 rounded px-2.5 py-1.5 text-xs bg-white">
-              <option value="">+ 安排病人進入此號碼位...</option>
-              ${candidateList.map(c => `<option value="${c.id}">${getDisplayName(c)} (${c.gender === 'F' ? '女' : '男'} · ${c.status === 'sub' ? '替假' : c.status === 'new' ? 'NEW' : 'Active'} · ${c.pt})</option>`).join("")}
-            </select>
+            <button onclick="openCategorizedPatientPicker('today', ${sessNum}, ${isRenal ? 0 : slotIdx}, ${isRenal})" class="bg-teal-50 hover:bg-teal-100 text-teal-900 border border-teal-300 font-bold text-xs px-3 py-1.5 rounded-lg">
+              + 按分類選擇病人 / 建立新症
+            </button>
           </td>
         </tr>
       `;
     }
 
     const showBp = needsBpMonitoring(p, assign);
+    const showEvalBtn = shouldShowStageEvalButton(p);
     const defaultMin = state.settings?.defaultCountdownMin || 15;
     const exList = (assign.exercises || []).slice(0, 6);
 
@@ -1191,10 +1344,12 @@
             ${renderInlineMobilityBadge(p)}
             ${renderFallRiskTriangle(p.fallRiskCount, 18)}
           </div>
-          <div class="text-xs text-slate-500 mt-1 flex items-center gap-1.5">
+          <div class="text-xs text-slate-500 mt-1 flex items-center gap-1.5 flex-wrap">
             <span class="px-1.5 py-0.2 rounded text-[11px] font-bold ${getTherapistBadgeClass(p.pt)}">${p.pt}</span>
             <span>${p.gender === 'F' ? '女' : '男'}</span>
-            ${p.noteQrOnly ? '<span class="text-[10px] bg-slate-200 text-slate-600 px-1 rounded">備註僅QR</span>' : ''}
+            ${p.status === 'new' ? '<span class="bg-emerald-100 text-emerald-800 text-[10px] px-1 rounded font-black">NEW</span>' : ''}
+            ${p.status === 'graduated' ? '<span class="bg-slate-200 text-slate-800 text-[10px] px-1 rounded font-black">畢業</span>' : ''}
+            ${p.reviewDate ? '<span class="bg-amber-100 text-amber-800 text-[10px] px-1 rounded font-black">Rev</span>' : ''}
           </div>
           ${(assign.preBp || assign.postBp) ? `<div class="text-[11px] font-mono font-bold text-rose-700 mt-0.5">BP: ${assign.preBp || "-"} → ${assign.postBp || "-"}</div>` : ""}
           ${p.notes ? `<div class="text-[11px] text-rose-600 font-bold mt-0.5">⚠️ ${p.notes}</div>` : ""}
@@ -1209,30 +1364,37 @@
             <option value="廁所" ${assign.awayStatus === "廁所" ? "selected" : ""}>🚻 去廁所</option>
             <option value="早退" ${assign.awayStatus === "早退" ? "selected" : ""}>🏠 早退</option>
           </select>
-          <div class="flex gap-1">
+          <div class="flex flex-wrap gap-1">
             <button onclick="openPatientEditModal('${p.id}')" class="flex-1 text-[11px] bg-slate-100 hover:bg-slate-200 text-slate-700 font-bold py-1 rounded">處方/評估</button>
-            <button onclick="openBpTimerModal(${sessNum}, ${isRenal}, ${slotIdx}, 0)" class="text-[11px] ${showBp ? 'bg-rose-100 text-rose-800 border border-rose-300' : 'bg-slate-100 text-slate-600'} font-bold px-2 py-1 rounded">BP/改時</button>
+            <button onclick="openBpOnlyModal(${sessNum}, ${isRenal}, ${slotIdx})" class="text-[11px] ${showBp ? 'bg-rose-100 text-rose-800 border border-rose-300' : 'bg-slate-100 text-slate-700'} font-bold px-2 py-1 rounded">BP</button>
           </div>
+          ${showEvalBtn ? `
+            <button onclick="openOutcomeStagesModal('${p.id}')" class="w-full text-[11px] bg-indigo-600 hover:bg-indigo-700 text-white font-black py-1 rounded">📊 階段紀錄 (10MWT/6MWT/TUG)</button>
+          ` : ""}
         </td>
         <td class="p-2.5">
-          <div class="grid grid-cols-2 sm:grid-cols-3 gap-1">
+          <div class="grid grid-cols-2 sm:grid-cols-3 gap-1.5">
             ${exList.map((ex, exIdx) => {
               const tMin = ex.targetMin || defaultMin;
               const cd = ex.status === "active" ? getCountdownInfo(ex.startedAt, tMin) : null;
+              const isDone = ex.status === "done";
               return `
-                <div class="border rounded px-1.5 py-1 text-[11px] transition flex flex-col justify-between ${
+                <div class="border rounded-lg px-2 py-1.5 text-xs transition flex flex-col justify-between ${
                   !ex.name ? 'bg-slate-50 text-slate-400 border-dashed' :
-                  ex.status === 'done' ? 'bg-emerald-600 text-white border-emerald-700' :
+                  isDone ? 'bg-emerald-600 text-white border-emerald-700' :
                   ex.status === 'active' ? (cd?.isOvertime ? 'bg-red-600 text-white font-black border-red-800' : 'bg-amber-400 text-slate-950 font-black border-amber-500') :
                   'bg-white hover:bg-teal-50 border-slate-300 font-bold'
                 }">
-                  <div onclick="cycleExerciseStatus(${sessNum}, ${isRenal}, ${slotIdx}, ${exIdx})" class="cursor-pointer truncate" title="${ex.name}">${ex.name || "(空)"}</div>
+                  <div onclick="cycleExerciseStatus(${sessNum}, ${isRenal}, ${slotIdx}, ${exIdx})" class="${isDone ? 'cursor-default' : 'cursor-pointer'} truncate" title="${ex.name}">${ex.name || "(空)"}</div>
                   ${ex.name ? `
-                    <div class="flex items-center justify-between text-[10px] mt-0.5 pt-0.5 border-t border-black/10">
-                      <span onclick="cycleExerciseStatus(${sessNum}, ${isRenal}, ${slotIdx}, ${exIdx})" class="cursor-pointer">
-                        ${ex.status === "done" ? `✓ ${ex.durationMin || 0}m` : ex.status === "active" ? `▶ <span class="live-ex-countdown font-mono" data-started="${ex.startedAt}" data-target-min="${tMin}">${cd.text}</span>` : `${tMin}m`}
+                    <div class="flex items-center justify-between text-[10px] mt-1 pt-0.5 border-t border-black/10 gap-1">
+                      <span onclick="cycleExerciseStatus(${sessNum}, ${isRenal}, ${slotIdx}, ${exIdx})" class="${isDone ? 'cursor-default' : 'cursor-pointer'} truncate">
+                        ${isDone ? `✓ ${ex.durationMin || 0}m` : ex.status === "active" ? `▶ <span class="live-ex-countdown font-mono" data-started="${ex.startedAt}" data-target-min="${tMin}">${cd.text}</span>` : `${tMin}m`}
                       </span>
-                      <button onclick="openBpTimerModal(${sessNum}, ${isRenal}, ${slotIdx}, ${exIdx})" class="underline opacity-80 hover:opacity-100">改時</button>
+                      ${isDone
+                        ? `<button onclick="mistakeResetExercise(${sessNum}, ${isRenal}, ${slotIdx}, ${exIdx})" class="bg-black/20 hover:bg-rose-700 text-white px-1 py-0.2 rounded shrink-0" title="錯誤登記重設">錯誤登記</button>`
+                        : `<button onclick="openQrTimerOnlyModal(${sessNum}, ${isRenal}, ${slotIdx}, ${exIdx})" class="underline opacity-80 hover:opacity-100 shrink-0">改時</button>`
+                      }
                     </div>
                   ` : ""}
                 </div>
@@ -1251,54 +1413,363 @@
   }
 
   // =========================================================================
-  // 11. 星期五預排 + 病人總庫 + 收工 Documentation (含替假模式) + 畢業庫
+  // 11. 星期五下週預排 (每日分一二節 + 實際日期 + 刪除/常規/換節/畢業/評 + 分類空位選單)
   // =========================================================================
   function renderAdminWeeklyTab() {
     const dayNames = { 1: "星期一", 2: "星期二", 3: "星期三", 4: "星期四", 5: "星期五" };
+    const dow = weeklySelectedDow || getDefaultWorkDow();
+    const actualDateLabel = getActualDateForDow(dow);
+    const dayDraft = state.weeklyDraft?.[dow] || { session1: [], session2: [] };
+
     return `
       <div class="bg-white rounded-xl p-4 shadow-sm space-y-4">
-        <div class="flex flex-wrap items-center justify-between gap-2">
+        <div class="flex flex-wrap items-center justify-between gap-2 border-b pb-3">
           <div>
-            <h3 class="font-black text-base text-slate-900">🗓️ 星期五下星期初步名單預排精靈</h3>
-            <p class="text-xs text-slate-500">可一鍵將指定日子名單套用至今日排程。</p>
+            <h3 class="font-black text-base text-slate-900">🗓️ 星期五下週預排 · ${dayNames[dow]} (${actualDateLabel})</h3>
+            <p class="text-xs text-slate-500">每日分第一節／第二節按預設上課星期排列；可按「刪除 / 常規 / 換節 / 畢業 / 評」，空位可按分類加入或建立新症。</p>
           </div>
-          <div class="flex gap-1.5 flex-wrap">
+          <div class="flex flex-wrap items-center gap-1.5">
             ${[1,2,3,4,5].map(d => `
-              <button onclick="applyDayDefaultsToToday(${d})" class="bg-slate-800 hover:bg-teal-600 text-white text-xs font-bold px-2.5 py-1.5 rounded-lg">套用${dayNames[d]}至今日</button>
+              <button onclick="setWeeklyDow(${d})" class="px-3 py-1.5 rounded-lg text-xs font-black ${dow === d ? 'bg-slate-900 text-white' : 'bg-slate-100 text-slate-700 hover:bg-slate-200'}">${dayNames[d]}</button>
             `).join("")}
+            <button onclick="callWeeklyDraftIntoToday(${dow})" class="bg-teal-600 hover:bg-teal-700 text-white text-xs font-black px-3.5 py-1.5 rounded-lg ml-1">📞 CALL 番學名單至排程</button>
           </div>
         </div>
-        <div class="grid grid-cols-1 md:grid-cols-5 gap-3">
-          ${[1,2,3,4,5].map(d => {
-            const cands = Object.values(state.patients).filter(p => (p.status === "active" || p.status === "new") && (p.days || []).includes(d));
-            return `
-              <div class="border border-slate-200 rounded-lg p-2.5 bg-slate-50">
-                <div class="font-black text-sm text-slate-800 border-b pb-1.5 mb-2 flex justify-between">
-                  <span>${dayNames[d]}</span>
-                  <span class="text-xs bg-slate-200 px-1.5 rounded">${cands.length}人</span>
-                </div>
-                <div class="space-y-1 max-h-80 overflow-y-auto text-xs">
-                  ${cands.map(p => `
-                    <div class="bg-white p-1.5 rounded border border-slate-200 flex items-center justify-between">
-                      <span class="font-bold ${getGenderTextClass(p.gender)}">${getDisplayName(p)} ${p.isRenal ? '<span class="text-purple-700">[腎]</span>' : ''}</span>
-                      <span class="text-slate-400">${p.pt}</span>
-                    </div>
-                  `).join("")}
-                </div>
-              </div>
-            `;
-          }).join("")}
+
+        <div class="grid grid-cols-1 lg:grid-cols-2 gap-4">
+          ${renderWeeklySessionBox(dow, 1, "第一節 (09:30 - 10:40)", dayDraft.session1 || [])}
+          ${renderWeeklySessionBox(dow, 2, "第二節 (10:50 - 11:50)", dayDraft.session2 || [])}
         </div>
       </div>
     `;
   }
+
+  function renderWeeklySessionBox(dow, sessNum, title, rows) {
+    const headerCls = sessNum === 1 ? "bg-sky-700 text-white" : "bg-amber-500 text-slate-950";
+    const itemsHtml = [];
+    for (let idx = 0; idx < 15; idx++) {
+      const entry = rows[idx];
+      const p = entry && entry.patientId ? state.patients[entry.patientId] : null;
+      const slotNum = idx + 1;
+      if (!p) {
+        itemsHtml.push(`
+          <div class="flex items-center justify-between py-1.5 px-2.5 rounded-lg border border-dashed border-slate-300 bg-slate-50/70 text-xs">
+            <span class="font-mono font-black text-slate-400">${String(slotNum).padStart(2, "0")}</span>
+            <button onclick="openCategorizedPatientPicker('weekly', ${dow}, ${sessNum}, ${idx})" class="text-teal-700 hover:text-teal-900 font-black">+ 空位加入（分類選單 / 新症）</button>
+          </div>
+        `);
+      } else {
+        const flag = entry.actionFlag || (p.status === "new" ? "eval" : "regular");
+        itemsHtml.push(`
+          <div class="flex flex-wrap items-center justify-between gap-2 py-1.5 px-2.5 rounded-lg border border-slate-200 bg-white text-xs">
+            <div class="flex items-center gap-2 flex-wrap">
+              <span class="font-mono font-black text-slate-500">${String(slotNum).padStart(2, "0")}</span>
+              <span class="font-black text-sm ${getGenderTextClass(p.gender)}">${getDisplayName(p)}</span>
+              <span class="px-1.5 py-0.2 rounded text-[10px] font-bold ${getTherapistBadgeClass(p.pt)}">${p.pt}</span>
+              ${renderInlineMobilityBadge(p)}
+            </div>
+            <div class="flex items-center gap-1 flex-wrap">
+              <button onclick="setWeeklyRowFlag(${dow}, ${sessNum}, ${idx}, 'regular')" class="px-2 py-0.5 rounded font-bold border ${flag === 'regular' ? 'bg-teal-600 text-white border-teal-700' : 'bg-slate-50 text-slate-700'}">常規</button>
+              <button onclick="swapWeeklyRowSession(${dow}, ${sessNum}, ${idx})" class="px-2 py-0.5 rounded font-bold border bg-indigo-50 text-indigo-800 border-indigo-200">換節</button>
+              <button onclick="setWeeklyRowFlag(${dow}, ${sessNum}, ${idx}, 'graduated')" class="px-2 py-0.5 rounded font-bold border ${flag === 'graduated' ? 'bg-slate-800 text-white border-slate-900' : 'bg-slate-50 text-slate-700'}">畢業</button>
+              <button onclick="setWeeklyRowFlag(${dow}, ${sessNum}, ${idx}, 'eval')" class="px-2 py-0.5 rounded font-bold border ${flag === 'eval' ? 'bg-amber-400 text-slate-950 border-amber-500' : 'bg-slate-50 text-slate-700'}">評</button>
+              <button onclick="deleteWeeklyRow(${dow}, ${sessNum}, ${idx})" class="px-2 py-0.5 rounded font-bold bg-rose-50 hover:bg-rose-600 text-rose-700 hover:text-white border border-rose-200">刪除</button>
+            </div>
+          </div>
+        `);
+      }
+    }
+
+    return `
+      <div class="border border-slate-200 rounded-xl overflow-hidden bg-slate-50">
+        <div class="${headerCls} px-3 py-2 font-black text-sm flex items-center justify-between">
+          <span>${title}</span>
+          <span class="text-xs opacity-90">${rows.filter(r => r && r.patientId).length} 人</span>
+        </div>
+        <div class="p-2.5 space-y-1.5 max-h-[560px] overflow-y-auto">
+          ${itemsHtml.join("")}
+        </div>
+      </div>
+    `;
+  }
+
+  window.setWeeklyDow = (d) => { weeklySelectedDow = d; render(); };
+
+  window.setWeeklyRowFlag = (dow, sessNum, idx, flag) => {
+    const sk = sessNum === 1 ? "session1" : "session2";
+    const row = state.weeklyDraft[dow][sk][idx];
+    if (!row) return;
+    row.actionFlag = flag;
+    const p = state.patients[row.patientId];
+    const updates = { [`weeklyDraft/${dow}/${sk}/${idx}/actionFlag`]: flag };
+    if (p) {
+      if (flag === "graduated") { p.status = "graduated"; updates[`patients/${p.id}/status`] = "graduated"; }
+      else if (flag === "eval") { p.needsEval = true; updates[`patients/${p.id}/needsEval`] = true; }
+      else if (flag === "regular" && p.status === "graduated") { p.status = "active"; updates[`patients/${p.id}/status`] = "active"; }
+    }
+    saveState(updates);
+  };
+
+  window.swapWeeklyRowSession = (dow, sessNum, idx) => {
+    const fromKey = sessNum === 1 ? "session1" : "session2";
+    const toKey = sessNum === 1 ? "session2" : "session1";
+    const moving = state.weeklyDraft[dow][fromKey][idx];
+    if (!moving) return;
+    state.weeklyDraft[dow][fromKey][idx] = null;
+    state.weeklyDraft[dow][toKey].push(moving);
+    saveState({ [`weeklyDraft/${dow}`]: state.weeklyDraft[dow] });
+  };
+
+  window.deleteWeeklyRow = (dow, sessNum, idx) => {
+    const sk = sessNum === 1 ? "session1" : "session2";
+    state.weeklyDraft[dow][sk][idx] = null;
+    saveState({ [`weeklyDraft/${dow}/${sk}/${idx}`]: null });
+  };
+
+  window.callWeeklyDraftIntoToday = (dow) => {
+    const draft = state.weeklyDraft?.[dow] || { session1: [], session2: [] };
+    const renalCands = Object.values(state.patients).filter(p => (p.status === "active" || p.status === "new") && (p.days || []).includes(dow) && p.isRenal);
+    const defaultMin = state.settings?.defaultCountdownMin || 15;
+
+    const buildSess = (rows, rList) => {
+      const slots = {};
+      const validRows = (rows || []).filter(r => r && r.patientId && state.patients[r.patientId] && r.actionFlag !== "graduated");
+      for (let i = 1; i <= 15; i++) {
+        const item = validRows[i - 1];
+        slots[i] = item ? createSlotAssignment(state.patients[item.patientId], defaultMin) : null;
+      }
+      const renal = {};
+      for (let r = 1; r <= 2; r++) {
+        const rp = rList[r - 1];
+        renal[r] = rp ? createSlotAssignment(rp, defaultMin) : null;
+      }
+      return { slots, renal };
+    };
+
+    const todayStr = new Date().toISOString().split("T")[0];
+    state.todaySchedule = {
+      date: todayStr,
+      session1: buildSess(draft.session1, renalCands.slice(0, 1)),
+      session2: buildSess(draft.session2, renalCands.slice(1, 2))
+    };
+    adminTab = "today";
+    saveState({ todaySchedule: state.todaySchedule });
+    alert(`📞 已將星期${["日","一","二","三","四","五","六"][dow]}預排名單 CALL 入今日排程（${formatDateWithWeekday(todayStr)}）！`);
+  };
+
+  // 分類清晰的名單加入病人彈窗（新症預先輸入名稱 + 常規按預設日 + 腎科 + 替假）
+  window.openCategorizedPatientPicker = (targetMode, arg1, arg2, arg3) => {
+    const allPts = Object.values(state.patients).filter(p => p.status !== "graduated");
+    const dayNames = { 1: "星期一", 2: "星期二", 3: "星期三", 4: "星期四", 5: "星期五" };
+    const regularByDay = { 1: [], 2: [], 3: [], 4: [], 5: [], other: [] };
+    const renalPts = [];
+    const subPts = [];
+
+    allPts.forEach(p => {
+      if (p.status === "sub") { subPts.push(p); return; }
+      if (p.isRenal) { renalPts.push(p); return; }
+      const days = p.days || [];
+      let matched = false;
+      [1,2,3,4,5].forEach(d => {
+        if (days.includes(d)) { regularByDay[d].push(p); matched = true; }
+      });
+      if (!matched) regularByDay.other.push(p);
+    });
+
+    const renderOpt = (p) => `<option value="${p.id}">${getDisplayName(p)} (${p.gender === 'F' ? '女' : '男'} · ${p.pt})</option>`;
+    const modal = document.getElementById("modal-box");
+    const backdrop = document.getElementById("modal-backdrop");
+
+    modal.innerHTML = `
+      <div class="space-y-4">
+        <div class="flex justify-between items-center border-b pb-2">
+          <h3 class="font-black text-base text-slate-900">➕ 加入病人 / 建立新症</h3>
+          <button onclick="closeModal()" class="text-slate-400 font-black text-xl">✕</button>
+        </div>
+
+        <!-- 1. 新症預先輸入名稱 -->
+        <div class="bg-emerald-50 border border-emerald-200 rounded-xl p-3 space-y-2 text-xs">
+          <div class="font-black text-emerald-900">1. 新症（預先輸入名稱並加入）：</div>
+          <div class="flex flex-wrap gap-2">
+            <input id="picker-new-name" type="text" placeholder="輸入新症名稱..." class="border rounded px-2.5 py-1.5 flex-1 bg-white" />
+            <select id="picker-new-gender" class="border rounded px-2 py-1.5 bg-white font-bold">
+              <option value="M">男 (藍字)</option>
+              <option value="F">女 (紅字)</option>
+            </select>
+            <button onclick="confirmPickerCreateNew('${targetMode}', ${arg1}, ${arg2}, ${arg3})" class="bg-emerald-600 hover:bg-emerald-700 text-white font-black px-3 py-1.5 rounded-lg">建立並加入</button>
+          </div>
+        </div>
+
+        <!-- 2. 常規症按預設上課日分類 -->
+        <div class="bg-slate-50 border border-slate-200 rounded-xl p-3 space-y-2 text-xs">
+          <div class="font-black text-slate-800">2. 常規症（按預設上課星期分類）：</div>
+          <div class="grid grid-cols-1 sm:grid-cols-2 gap-2">
+            ${[1,2,3,4,5].map(d => `
+              <div>
+                <div class="font-bold text-slate-600 mb-1">${dayNames[d]} (${regularByDay[d].length})</div>
+                <select onchange="if(this.value) confirmPickerSelectExisting('${targetMode}', ${arg1}, ${arg2}, ${arg3}, this.value)" class="w-full border rounded px-2 py-1.5 bg-white">
+                  <option value="">-- 選擇${dayNames[d]}常規症 --</option>
+                  ${regularByDay[d].map(renderOpt).join("")}
+                </select>
+              </div>
+            `).join("")}
+          </div>
+        </div>
+
+        <!-- 3. 腎科 & 4. 替假 -->
+        <div class="grid grid-cols-1 sm:grid-cols-2 gap-3 text-xs">
+          <div class="bg-purple-50 border border-purple-200 rounded-xl p-3 space-y-1.5">
+            <div class="font-black text-purple-900">3. 腎科 (${renalPts.length})：</div>
+            <select onchange="if(this.value) confirmPickerSelectExisting('${targetMode}', ${arg1}, ${arg2}, ${arg3}, this.value)" class="w-full border rounded px-2 py-1.5 bg-white">
+              <option value="">-- 選擇腎科病人 --</option>
+              ${renalPts.map(renderOpt).join("")}
+            </select>
+          </div>
+          <div class="bg-indigo-50 border border-indigo-200 rounded-xl p-3 space-y-1.5">
+            <div class="font-black text-indigo-900">4. 替假 (${subPts.length})：</div>
+            <select onchange="if(this.value) confirmPickerSelectExisting('${targetMode}', ${arg1}, ${arg2}, ${arg3}, this.value)" class="w-full border rounded px-2 py-1.5 bg-white">
+              <option value="">-- 選擇替假病人 --</option>
+              ${subPts.map(renderOpt).join("")}
+            </select>
+          </div>
+        </div>
+      </div>
+    `;
+    backdrop.classList.remove("hidden");
+    backdrop.classList.add("flex");
+  };
+
+  window.confirmPickerSelectExisting = (targetMode, arg1, arg2, arg3, pid) => {
+    const p = state.patients[pid];
+    if (!p) return;
+    closeModal();
+    if (targetMode === "today") {
+      const sessNum = arg1;
+      const slotIdx = arg2;
+      const isRenal = Boolean(arg3);
+      const sessKey = sessNum === 1 ? "session1" : "session2";
+      const groupKey = isRenal ? "renal" : "slots";
+      const assign = createSlotAssignment(p, state.settings?.defaultCountdownMin || 15);
+      state.todaySchedule[sessKey][groupKey][slotIdx] = assign;
+      saveState({ [`todaySchedule/${sessKey}/${groupKey}/${slotIdx}`]: assign });
+    } else if (targetMode === "weekly") {
+      const dow = arg1;
+      const sessNum = arg2;
+      const idx = arg3;
+      const sk = sessNum === 1 ? "session1" : "session2";
+      state.weeklyDraft[dow][sk][idx] = { slot: idx + 1, patientId: pid, actionFlag: p.status === "new" ? "eval" : "regular" };
+      saveState({ [`weeklyDraft/${dow}/${sk}/${idx}`]: state.weeklyDraft[dow][sk][idx] });
+    }
+  };
+
+  window.confirmPickerCreateNew = async (targetMode, arg1, arg2, arg3) => {
+    const rawName = (document.getElementById("picker-new-name")?.value || "").trim();
+    const gender = document.getElementById("picker-new-gender")?.value || "M";
+    if (!rawName) return alert("請先輸入新症名稱！");
+    const id = "DRC-" + String(Object.keys(state.patients).length + 1).padStart(3, "0");
+    localNameMap[id] = rawName;
+    localStorage.setItem(USB_MAP_STORAGE_KEY, JSON.stringify(localNameMap));
+
+    const newObj = {
+      id, maskedName: maskPatientName(rawName), gender, status: "new", days: [], isRenal: false,
+      pt: "待分配", affectedSide: "無", assistLevel: "SBA", aidType: "W/C", aidExtras: [],
+      fallRiskCount: 0, fallEduCompleted: false, needsEval: true, smartRehab: false,
+      reviewDate: "", finalDate: "", reviewDone: false, finalDone: false,
+      exercises: [], notes: "新症待評估", noteQrOnly: false, outcomeStages: createEmptyStageRecords()
+    };
+    state.patients[id] = newObj;
+    await autoSyncEncryptedVault();
+    saveState({ [`patients/${id}`]: newObj, ...(state.encryptedNameVault ? { encryptedNameVault: state.encryptedNameVault } : {}) });
+    confirmPickerSelectExisting(targetMode, arg1, arg2, arg3, id);
+  };
+
+  // =========================================================================
+  // 12. 三階段評估紀錄彈窗 (10MWT / 6MWT 距離/SPO2/心跳/Post BP/RPE/備註 / TUG / DTUG)
+  // =========================================================================
+  window.openOutcomeStagesModal = (pid) => {
+    const p = state.patients[pid];
+    if (!p) return;
+    if (!p.outcomeStages) p.outcomeStages = createEmptyStageRecords();
+    const stages = p.outcomeStages;
+    const modal = document.getElementById("modal-box");
+    const backdrop = document.getElementById("modal-backdrop");
+
+    const renderStageCard = (key, title) => {
+      const st = stages[key] || {};
+      return `
+        <div class="border border-slate-200 rounded-xl p-3 bg-slate-50 space-y-2 text-xs">
+          <div class="font-black text-sm text-indigo-900 border-b pb-1">${title}</div>
+          <div class="grid grid-cols-2 sm:grid-cols-3 gap-2">
+            <div><label class="font-bold block mb-0.5">10MWT 時間結果</label><input id="st-${key}-mwt10" value="${st.mwt10 || ""}" placeholder="例如 12.4s" class="w-full border rounded px-2 py-1 bg-white" /></div>
+            <div><label class="font-bold block mb-0.5">TUG 時間結果</label><input id="st-${key}-tug" value="${st.tug || ""}" placeholder="例如 14.2s" class="w-full border rounded px-2 py-1 bg-white" /></div>
+            <div><label class="font-bold block mb-0.5">DTUG 時間結果</label><input id="st-${key}-dtug" value="${st.dtug || ""}" placeholder="例如 16.8s" class="w-full border rounded px-2 py-1 bg-white" /></div>
+            <div><label class="font-bold block mb-0.5">6MWT 距離結果</label><input id="st-${key}-dist" value="${st.mwt6Dist || ""}" placeholder="例如 280m" class="w-full border rounded px-2 py-1 bg-white" /></div>
+            <div><label class="font-bold block mb-0.5">6MWT SpO2</label><input id="st-${key}-spo2" value="${st.mwt6Spo2 || ""}" placeholder="例如 98%" class="w-full border rounded px-2 py-1 bg-white" /></div>
+            <div><label class="font-bold block mb-0.5">6MWT 心跳 (HR)</label><input id="st-${key}-hr" value="${st.mwt6Hr || ""}" placeholder="例如 88 bpm" class="w-full border rounded px-2 py-1 bg-white" /></div>
+            <div><label class="font-bold block mb-0.5">6MWT Post BP</label><input id="st-${key}-bp" value="${st.mwt6PostBp || ""}" placeholder="例如 132/80" class="w-full border rounded px-2 py-1 bg-white" /></div>
+            <div><label class="font-bold block mb-0.5">6MWT RPE</label><input id="st-${key}-rpe" value="${st.mwt6Rpe || ""}" placeholder="例如 3/10" class="w-full border rounded px-2 py-1 bg-white" /></div>
+            <div><label class="font-bold block mb-0.5">6MWT / 階段備註</label><input id="st-${key}-note" value="${st.mwt6Note || ""}" placeholder="備註..." class="w-full border rounded px-2 py-1 bg-white" /></div>
+          </div>
+        </div>
+      `;
+    };
+
+    modal.innerHTML = `
+      <div class="space-y-4">
+        <div class="flex justify-between items-center border-b pb-2">
+          <h3 class="font-black text-base">📊 三階段評估紀錄：<span class="${getGenderTextClass(p.gender)}">${getDisplayName(p)}</span> <span class="text-xs text-slate-400">(${p.id})</span></h3>
+          <button onclick="closeModal()" class="text-slate-400 font-black text-xl">✕</button>
+        </div>
+        <div class="space-y-3">
+          ${renderStageCard("stage1", "第一階段 (Initial / Pre)")}
+          ${renderStageCard("stage2", "第二階段 (Mid / Review)")}
+          ${renderStageCard("stage3", "第三階段 (Discharge / Post)")}
+        </div>
+        <div class="flex justify-end gap-2 pt-2 border-t">
+          <button onclick="closeModal()" class="px-4 py-2 rounded-lg bg-slate-200 text-xs font-bold">取消</button>
+          <button onclick="saveOutcomeStages('${p.id}')" class="px-4 py-2 rounded-lg bg-indigo-600 text-white text-xs font-black">💾 儲存並同步至雲端</button>
+        </div>
+      </div>
+    `;
+    backdrop.classList.remove("hidden");
+    backdrop.classList.add("flex");
+  };
+
+  window.saveOutcomeStages = (pid) => {
+    const p = state.patients[pid];
+    if (!p) return;
+    const nextStages = createEmptyStageRecords();
+    ["stage1", "stage2", "stage3"].forEach(key => {
+      nextStages[key] = {
+        ...nextStages[key],
+        mwt10: document.getElementById(`st-${key}-mwt10`)?.value.trim() || "",
+        tug: document.getElementById(`st-${key}-tug`)?.value.trim() || "",
+        dtug: document.getElementById(`st-${key}-dtug`)?.value.trim() || "",
+        mwt6Dist: document.getElementById(`st-${key}-dist`)?.value.trim() || "",
+        mwt6Spo2: document.getElementById(`st-${key}-spo2`)?.value.trim() || "",
+        mwt6Hr: document.getElementById(`st-${key}-hr`)?.value.trim() || "",
+        mwt6PostBp: document.getElementById(`st-${key}-bp`)?.value.trim() || "",
+        mwt6Rpe: document.getElementById(`st-${key}-rpe`)?.value.trim() || "",
+        mwt6Note: document.getElementById(`st-${key}-note`)?.value.trim() || ""
+      };
+    });
+    p.outcomeStages = nextStages;
+    closeModal();
+    saveState({ [`patients/${pid}/outcomeStages`]: nextStages });
+    alert("✅ 三階段評估紀錄已儲存並同步！");
+  };
+
+  // =========================================================================
+  // 13. 視圖 3 & 4：助理簡化頁 + QR Code 頁面
+  // =========================================================================
+  function renderAdminWeeklyTabHeader() { return ""; }
 
   function renderAdminPatientsTab() {
     const list = Object.values(state.patients).filter(p => p.status !== "graduated");
     return `
       <div class="bg-white rounded-xl p-4 shadow-sm space-y-3">
         <div class="flex flex-wrap justify-between items-center gap-2">
-          <h3 class="font-black text-base">👥 Active / New / 替假病人總庫 (${list.length} 人 · 支援最多 6 項常用運動)</h3>
+          <h3 class="font-black text-base">👥 Active / New / 替假病人總庫 (${list.length} 人)</h3>
           <button onclick="openNewPatientModal()" class="bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold px-3 py-2 rounded-lg">➕ 新增病人檔案</button>
         </div>
         <div class="overflow-x-auto">
@@ -1327,8 +1798,9 @@
                   <td class="p-2">${formatMobilitySummary(p)}</td>
                   <td class="p-2">${renderFallRiskTriangle(p.fallRiskCount, 20) || '<span class="text-slate-400">無</span>'}</td>
                   <td class="p-2 text-[11px] text-slate-600 max-w-xs truncate">${(p.exercises || []).join(", ") || "-"}</td>
-                  <td class="p-2">
-                    <button onclick="openPatientEditModal('${p.id}')" class="bg-slate-800 text-white px-2.5 py-1 rounded font-bold">編輯處方/評估</button>
+                  <td class="p-2 flex gap-1">
+                    <button onclick="openPatientEditModal('${p.id}')" class="bg-slate-800 text-white px-2 py-1 rounded font-bold">編輯</button>
+                    <button onclick="openOutcomeStagesModal('${p.id}')" class="bg-indigo-600 text-white px-2 py-1 rounded font-bold">階段</button>
                   </td>
                 </tr>
               `).join("")}
@@ -1367,12 +1839,12 @@
       <div class="bg-white rounded-xl p-4 shadow-sm space-y-4">
         <div class="flex flex-wrap items-center justify-between gap-2">
           <div>
-            <h3 class="font-black text-base text-slate-900">✅ 每日收工 Documentation 核對 & 自動 Email 治療師 (${state.todaySchedule?.date || ""})</h3>
-            <p class="text-xs text-slate-500">啟用「替假模式」後，可指定由單一治療師接收全部 Case 的 Documentation 內容。</p>
+            <h3 class="font-black text-base text-slate-900">✅ 每日收工 Documentation 核對 & 自動 Email 治療師 (${formatDateWithWeekday(state.todaySchedule?.date)})</h3>
+            <p class="text-xs text-slate-500">已套用 gym-board 語法翻譯；開啟「替假模式」後可由單一治療師收齊所有 Case Documentation。</p>
           </div>
           <div class="flex flex-wrap items-center gap-2">
             <button onclick="toggleSubModeDoc()" class="px-3 py-1.5 rounded-lg text-xs font-black border transition ${subMode ? 'bg-amber-400 text-slate-950 border-amber-600' : 'bg-slate-100 text-slate-700 border-slate-300'}">
-              ${subMode ? "🔄 替假模式：已開啟 (單一治療師收全部)" : "🔄 替假模式：關閉"}
+              ${subMode ? "🔄 替假模式：已開啟" : "🔄 替假模式：關閉"}
             </button>
             <button onclick="switchView('settings')" class="bg-slate-200 hover:bg-slate-300 text-slate-800 text-xs font-bold px-3 py-1.5 rounded-lg">⚙️ 設定電郵與範本</button>
           </div>
@@ -1385,7 +1857,7 @@
               <select id="sub-doc-receiver" class="border border-amber-400 rounded px-2.5 py-1 bg-white font-black ml-1">
                 ${therapistNames.map(tn => `<option value="${tn}">${tn}</option>`).join("")}
               </select>
-              <span class="ml-2 text-amber-800">（共 ${allSlotsList.length} 筆今日 Case 草稿）</span>
+              <span class="ml-2 text-amber-800">（共 ${allSlotsList.length} 筆 Case）</span>
             </div>
             <div class="flex gap-2">
               <button onclick="copyAllCasesForSubMode()" class="bg-slate-900 text-white text-xs font-bold px-3 py-1.5 rounded-lg">📋 一鍵複製全部 Case</button>
@@ -1432,12 +1904,15 @@
         <h3 class="font-black text-base">🎓 畢業生檔案庫 (${grads.length} 人)</h3>
         <div class="divide-y">
           ${grads.map(p => `
-            <div class="py-2.5 flex items-center justify-between">
+            <div class="py-2.5 flex items-center justify-between gap-2 flex-wrap">
               <div>
                 <span class="font-black text-sm ${getGenderTextClass(p.gender)}">${getDisplayName(p)}</span>
                 <span class="text-xs text-slate-500 ml-2">${p.pt} · 歷史運動: ${(p.exercises || []).join(", ") || "無"}</span>
               </div>
-              <button onclick="restoreGraduated('${p.id}')" class="bg-teal-600 text-white text-xs font-bold px-3 py-1.5 rounded">轉回替假名單</button>
+              <div class="flex gap-1.5">
+                <button onclick="openOutcomeStagesModal('${p.id}')" class="bg-indigo-600 text-white text-xs font-bold px-2.5 py-1.5 rounded">📊 階段紀錄</button>
+                <button onclick="restoreGraduated('${p.id}')" class="bg-teal-600 text-white text-xs font-bold px-3 py-1.5 rounded">轉回替假名單</button>
+              </div>
             </div>
           `).join("") || `<div class="text-sm text-slate-400 py-4">暫無畢業生紀錄。</div>`}
         </div>
@@ -1445,9 +1920,6 @@
     `;
   }
 
-  // =========================================================================
-  // 12. 視圖 3：助理簡化頁 (?view=assistant)
-  // =========================================================================
   function renderAssistantView() {
     const sessKey = adminSelectedSession === 1 ? "session1" : "session2";
     const sessObj = state.todaySchedule?.[sessKey] || { slots: {}, renal: {} };
@@ -1460,8 +1932,8 @@
 
         <div class="grid grid-cols-1 lg:grid-cols-3 gap-4">
           <div class="lg:col-span-2 bg-white rounded-xl p-4 shadow-sm space-y-3">
-            <div class="flex items-center justify-between">
-              <h3 class="font-black text-base">1. 當天名單微調</h3>
+            <div class="flex items-center justify-between flex-wrap gap-2">
+              <h3 class="font-black text-base">1. 當天名單微調 (${formatDateWithWeekday(state.todaySchedule?.date)})</h3>
               <div class="flex gap-1.5">
                 <button onclick="setAdminSession(1)" class="px-3 py-1 rounded text-xs font-black ${adminSelectedSession === 1 ? 'bg-sky-600 text-white' : 'bg-slate-200'}">第一節</button>
                 <button onclick="setAdminSession(2)" class="px-3 py-1 rounded text-xs font-black ${adminSelectedSession === 2 ? 'bg-amber-500 text-slate-950' : 'bg-slate-200'}">第二節</button>
@@ -1476,10 +1948,7 @@
                     <div class="flex items-center gap-2 flex-wrap">
                       <span class="font-black px-2 py-0.5 rounded text-xs ${adminSelectedSession === 1 ? 'bg-sky-100 text-sky-800' : 'bg-amber-100 text-amber-800'}">${String(i).padStart(2, "0")}</span>
                       ${p ? `<span class="font-bold ${getGenderTextClass(p.gender)}">${getDisplayName(p)}</span>${renderInlineMobilityBadge(p)}` : `
-                        <select onchange="assignPatientToSlot(${adminSelectedSession}, false, ${i}, this.value)" class="border rounded px-2 py-1 text-xs">
-                          <option value="">+ 加入病人...</option>
-                          ${availablePatients.map(c => `<option value="${c.id}">${getDisplayName(c)} (${c.gender === 'F' ? '女' : '男'} · ${c.status === 'sub' ? '替' : c.status === 'new' ? 'NEW' : 'Active'})</option>`).join("")}
-                        </select>
+                        <button onclick="openCategorizedPatientPicker('today', ${adminSelectedSession}, ${i}, false)" class="border rounded px-2.5 py-1 text-xs bg-slate-50 hover:bg-teal-50 font-bold">+ 按分類加入 / 新症</button>
                       `}
                     </div>
                     ${p ? `
@@ -1532,9 +2001,6 @@
     `;
   }
 
-  // =========================================================================
-  // 13. 視圖 4：固定 QR Code 掃描頁
-  // =========================================================================
   function renderQrSlotView() {
     const sessKey = qrSession === 1 ? "session1" : "session2";
     const assign = state.todaySchedule?.[sessKey]?.slots?.[qrSlot];
@@ -1542,6 +2008,7 @@
     const isS1 = qrSession === 1;
     const bannerClass = isS1 ? "bg-sky-700 text-white" : "bg-amber-500 text-slate-950";
     const showBp = needsBpMonitoring(p, assign);
+    const showEvalBtn = shouldShowStageEvalButton(p);
     const defaultMin = state.settings?.defaultCountdownMin || 15;
     const allEx = getAllExerciseOptions();
 
@@ -1549,7 +2016,7 @@
       <div class="max-w-lg mx-auto space-y-4">
         <div class="${bannerClass} rounded-2xl p-4 shadow-md flex items-center justify-between">
           <div>
-            <div class="text-xs font-black uppercase opacity-90">${isS1 ? "第一節 (09:30 - 10:40)" : "第二節 (10:50 - 11:50)"}</div>
+            <div class="text-xs font-black uppercase opacity-90">${isS1 ? "第一節 (09:30 - 10:40)" : "第二節 (10:50 - 11:50)"} · ${formatDateWithWeekday(state.todaySchedule?.date)}</div>
             <div class="text-3xl font-black mt-0.5">固定號碼：${String(qrSlot).padStart(2, "0")} 號</div>
           </div>
           <div class="flex gap-1 no-print">
@@ -1577,37 +2044,44 @@
 
             ${p.notes ? `<div class="bg-rose-50 border border-rose-300 text-rose-800 text-xs font-bold p-2.5 rounded-lg">⚠️ 臨床備註：${p.notes}</div>` : ""}
 
-            ${showBp || assign.preBp || assign.postBp ? `
-              <div class="bg-rose-50/70 border border-rose-200 rounded-xl p-2.5 flex items-center justify-between text-xs">
-                <div>
-                  <span class="font-black text-rose-900">🩺 血壓脈搏：</span>
-                  <span class="font-mono font-bold">Pre: ${assign.preBp || "未填"} | Post: ${assign.postBp || "未填"}</span>
-                </div>
-                <button onclick="openBpTimerModal(${qrSession}, false, ${qrSlot}, 0)" class="bg-rose-600 text-white font-bold px-2.5 py-1 rounded">填寫 BP</button>
-              </div>
-            ` : ""}
+            <div class="flex flex-wrap gap-2">
+              <button onclick="openBpOnlyModal(${qrSession}, false, ${qrSlot})" class="flex-1 bg-rose-50 hover:bg-rose-100 text-rose-900 border border-rose-300 rounded-xl px-3 py-2 text-xs font-black text-left">
+                🩺 BP：${(assign.preBp || assign.postBp) ? `${assign.preBp || "-"} → ${assign.postBp || "-"}` : "點擊填寫血壓"}
+              </button>
+              ${showEvalBtn ? `
+                <button onclick="openOutcomeStagesModal('${p.id}')" class="bg-indigo-600 hover:bg-indigo-700 text-white rounded-xl px-3 py-2 text-xs font-black">
+                  📊 階段紀錄 (10MWT/6MWT/TUG)
+                </button>
+              ` : ""}
+            </div>
 
             <div class="space-y-2 pt-1">
-              <div class="text-xs font-black text-slate-500 uppercase">今日執行運動（最多 6 項，預倒數 ${defaultMin} 分鐘）</div>
+              <div class="text-xs font-black text-slate-500 uppercase">今日執行運動（最多 6 項，已完成需按「錯誤登記」才重設）</div>
               ${(assign.exercises || []).slice(0, 6).map((ex, idx) => {
                 if (!ex.name) return "";
                 const tMin = ex.targetMin || defaultMin;
                 const cd = ex.status === "active" ? getCountdownInfo(ex.startedAt, tMin) : null;
-                const btnStyle = ex.status === "done"
+                const isDone = ex.status === "done";
+                const btnStyle = isDone
                   ? "bg-emerald-600 text-white border-emerald-700"
                   : ex.status === "active"
                     ? (cd?.isOvertime ? "bg-red-600 text-white border-red-800" : "bg-amber-400 text-slate-950 border-amber-500")
                     : "bg-slate-50 text-slate-900 border-slate-300";
                 return `
-                  <div class="w-full p-2.5 rounded-xl border-2 ${btnStyle} flex items-center justify-between transition">
-                    <div onclick="cycleExerciseStatus(${qrSession}, false, ${qrSlot}, ${idx})" class="cursor-pointer flex-1">
+                  <div class="w-full p-2.5 rounded-xl border-2 ${btnStyle} flex items-center justify-between gap-2 transition">
+                    <div onclick="cycleExerciseStatus(${qrSession}, false, ${qrSlot}, ${idx})" class="${isDone ? 'cursor-default' : 'cursor-pointer'} flex-1">
                       <div class="font-black text-sm">${idx + 1}. ${ex.name} ${ex.isAdHoc ? '<span class="text-[10px] bg-black/15 px-1.5 py-0.5 rounded ml-1">處方外</span>' : ''}</div>
                     </div>
-                    <div class="flex items-center gap-1.5">
-                      <button onclick="cycleExerciseStatus(${qrSession}, false, ${qrSlot}, ${idx})" class="text-xs font-black px-2.5 py-1 rounded-lg bg-black/10">
-                        ${ex.status === "done" ? `✓ (${ex.durationMin || 0}m)` : ex.status === "active" ? `▶ <span class="live-ex-countdown font-mono" data-started="${ex.startedAt}" data-target-min="${tMin}">${cd.text}</span>` : "開始"}
-                      </button>
-                      <button onclick="openBpTimerModal(${qrSession}, false, ${qrSlot}, ${idx})" class="text-xs font-bold px-2 py-1 rounded-lg bg-black/10">⏱️</button>
+                    <div class="flex items-center gap-1">
+                      ${isDone ? `
+                        <span class="text-xs font-black px-2 py-1 rounded-lg bg-black/10">✓ (${ex.durationMin || 0}m)</span>
+                        <button onclick="mistakeResetExercise(${qrSession}, false, ${qrSlot}, ${idx})" class="text-[11px] font-black px-2 py-1 rounded-lg bg-rose-700 text-white">錯誤登記</button>
+                      ` : `
+                        <button onclick="cycleExerciseStatus(${qrSession}, false, ${qrSlot}, ${idx})" class="text-xs font-black px-2.5 py-1 rounded-lg bg-black/10">
+                          ${ex.status === "active" ? `▶ <span class="live-ex-countdown font-mono" data-started="${ex.startedAt}" data-target-min="${tMin}">${cd.text}</span>` : "開始"}
+                        </button>
+                        <button onclick="openQrTimerOnlyModal(${qrSession}, false, ${qrSlot}, ${idx})" class="text-xs font-bold px-2 py-1 rounded-lg bg-black/10">⏱️</button>
+                      `}
                     </div>
                   </div>
                 `;
@@ -1643,7 +2117,7 @@
   }
 
   // =========================================================================
-  // 14. 視圖 5：完整「⚙️ 系統設定頁 (?view=settings)」
+  // 14. 視圖 5：系統設定頁 (?view=settings)
   // =========================================================================
   function renderSettingsView() {
     const defaultMin = state.settings?.defaultCountdownMin || 15;
@@ -1662,7 +2136,7 @@
               <button onclick="saveDefaultCountdown()" class="bg-teal-600 text-white font-bold px-3 py-1.5 rounded-lg">儲存時間</button>
             </div>
             <div class="text-xs space-y-1 pt-1">
-              <label class="font-bold block">Fall Guideline 附件 FRIDs 圖片網址（可選，未填則顯示內建指引參考表）：</label>
+              <label class="font-bold block">Fall Guideline 附件 FRIDs 圖片網址：</label>
               <div class="flex gap-1.5">
                 <input id="set-frid-url" value="${state.settings?.fridAttachmentUrl || ""}" placeholder="https://..." class="border rounded px-2.5 py-1 flex-1" />
                 <button onclick="saveFridUrl()" class="bg-slate-700 text-white font-bold px-2.5 py-1 rounded">儲存</button>
@@ -1706,7 +2180,6 @@
 
         <div class="bg-white rounded-xl p-4 shadow-sm space-y-2.5 no-print">
           <h3 class="font-black text-base text-slate-900">📝 CMS Documentation 預設字眼範本</h3>
-          <p class="text-xs text-slate-500">可用變數：<code class="bg-slate-100 px-1 rounded">{date}</code>、<code class="bg-slate-100 px-1 rounded">{mobility}</code>、<code class="bg-slate-100 px-1 rounded">{exercises}</code>、<code class="bg-slate-100 px-1 rounded">{bp}</code>、<code class="bg-slate-100 px-1 rounded">{fallEdu}</code>、<code class="bg-slate-100 px-1 rounded">{fallPrecaution}</code></p>
           <textarea id="set-cms-template" rows="4" class="w-full border border-slate-300 rounded-lg p-2.5 text-xs font-mono">${cmsTpl}</textarea>
           <button onclick="saveCmsTemplate()" class="bg-teal-600 text-white font-bold px-4 py-2 rounded-lg text-xs">💾 儲存 CMS 範本字眼</button>
         </div>
@@ -1722,7 +2195,7 @@
 
           <div class="grid grid-cols-1 md:grid-cols-12 gap-2 text-xs bg-slate-50 p-2.5 rounded-xl border">
             <input id="set-ex-newname" type="text" placeholder="運動 / 電療名稱..." class="md:col-span-3 border rounded px-2.5 py-1.5 bg-white" />
-            <input id="set-ex-newdesc" type="text" placeholder="documentation 英文描述..." class="md:col-span-4 border rounded px-2.5 py-1.5 bg-white" />
+            <input id="set-ex-newdesc" type="text" placeholder="英文描述（留空自動翻譯）..." class="md:col-span-4 border rounded px-2.5 py-1.5 bg-white" />
             <select id="set-ex-cat" class="md:col-span-2 border rounded px-2 py-1.5 bg-white font-bold">
               ${categories.map(c => `<option value="${c}">${c}</option>`).join("")}
             </select>
@@ -1743,7 +2216,7 @@
                   ${isCollapsed ? "" : `
                     <div class="divide-y divide-slate-100 bg-white text-xs">
                       ${items.map((item, iIdx) => {
-                        const obj = typeof item === "string" ? { name: item, desc: item, min: defaultMin } : item;
+                        const obj = typeof item === "string" ? { name: item, desc: translateExerciseToGymBoardEnglish(item), min: defaultMin } : item;
                         return `
                           <div class="px-3 py-1.5 flex flex-wrap items-center justify-between gap-2">
                             <div class="flex items-center gap-2 flex-1 min-w-[240px]">
@@ -1806,21 +2279,15 @@
     `;
   }
 
-  window.toggleLibCategory = (cat) => {
-    libCollapsedState[cat] = !libCollapsedState[cat];
-    render();
-  };
-  window.setAllLibCollapsed = (val) => {
-    Object.keys(state.exerciseLibrary || {}).forEach(c => { libCollapsedState[c] = val; });
-    render();
-  };
+  window.toggleLibCategory = (cat) => { libCollapsedState[cat] = !libCollapsedState[cat]; render(); };
+  window.setAllLibCollapsed = (val) => { Object.keys(state.exerciseLibrary || {}).forEach(c => { libCollapsedState[c] = val; }); render(); };
   window.updateLibItemDesc = (cat, idx, newDesc) => {
     const item = state.exerciseLibrary[cat]?.[idx];
     if (!item) return;
     if (typeof item === "string") {
-      state.exerciseLibrary[cat][idx] = { name: item, desc: newDesc, min: state.settings?.defaultCountdownMin || 15 };
+      state.exerciseLibrary[cat][idx] = { name: item, desc: newDesc || translateExerciseToGymBoardEnglish(item), min: state.settings?.defaultCountdownMin || 15 };
     } else {
-      item.desc = newDesc;
+      item.desc = newDesc || translateExerciseToGymBoardEnglish(item.name);
     }
     saveState({ [`exerciseLibrary/${cat}/${idx}`]: state.exerciseLibrary[cat][idx] });
   };
@@ -1834,8 +2301,7 @@
         if (el && el.innerHTML === "") {
           new QRCode(el, {
             text: `${baseUrl}?session=${sess}&slot=${slot}`,
-            width: 64,
-            height: 64,
+            width: 64, height: 64,
             colorDark: sess === 1 ? "#0369a1" : "#b45309",
             colorLight: "#ffffff"
           });
@@ -1845,18 +2311,12 @@
   }
 
   // =========================================================================
-  // 15. 互動邏輯：QR臨時運動、處方替換、CMS自動Email與替假模式
+  // 15. 互動邏輯：運動進度鎖定(僅錯誤登記可重設)、BP、QR改時、CMS翻譯
   // =========================================================================
   window.setAdminTab = (t) => { adminTab = t; render(); };
   window.setAdminSession = (s) => { adminSelectedSession = s; render(); };
-  window.toggleShowPt = () => {
-    state.settings.showPtOnTv = !state.settings.showPtOnTv;
-    saveState({ "settings/showPtOnTv": state.settings.showPtOnTv });
-  };
-  window.toggleSubModeDoc = () => {
-    state.settings.subModeDoc = !state.settings.subModeDoc;
-    saveState({ "settings/subModeDoc": state.settings.subModeDoc });
-  };
+  window.toggleShowPt = () => { state.settings.showPtOnTv = !state.settings.showPtOnTv; saveState({ "settings/showPtOnTv": state.settings.showPtOnTv }); };
+  window.toggleSubModeDoc = () => { state.settings.subModeDoc = !state.settings.subModeDoc; saveState({ "settings/subModeDoc": state.settings.subModeDoc }); };
 
   window.resetSessionProgress = (sessNum) => {
     if (!confirm(`確定只重置【第 ${sessNum} 節】的所有運動進度與倒數計時器嗎？`)) return;
@@ -1868,23 +2328,12 @@
         if (!assign) return;
         assign.awayStatus = ""; assign.preBp = ""; assign.postBp = "";
         (assign.exercises || []).forEach(ex => {
-          ex.status = "pending";
-          ex.startedAt = null;
-          ex.targetMin = getExerciseMeta(ex.name).min || defaultMin;
-          ex.durationMin = 0;
+          ex.status = "pending"; ex.startedAt = null;
+          ex.targetMin = getExerciseMeta(ex.name).min || defaultMin; ex.durationMin = 0;
         });
       });
     });
     saveState({ [`todaySchedule/${sessKey}`]: sObj });
-  };
-
-  window.assignPatientToSlot = (sessNum, isRenal, slotIdx, pid) => {
-    if (!pid || !state.patients[pid]) return;
-    const sessKey = sessNum === 1 ? "session1" : "session2";
-    const groupKey = isRenal ? "renal" : "slots";
-    const assign = createSlotAssignment(state.patients[pid], state.settings?.defaultCountdownMin || 15);
-    state.todaySchedule[sessKey][groupKey][slotIdx] = assign;
-    saveState({ [`todaySchedule/${sessKey}/${groupKey}/${slotIdx}`]: assign });
   };
 
   window.removeSlotPatient = (sessNum, isRenal, slotIdx) => {
@@ -1918,6 +2367,7 @@
     }
   };
 
+  // 已完成(done)不會隨便按回還原，必須透過 mistakeResetExercise (錯誤登記)
   window.cycleExerciseStatus = (sessNum, isRenal, slotIdx, exIdx) => {
     const sessKey = sessNum === 1 ? "session1" : "session2";
     const groupKey = isRenal ? "renal" : "slots";
@@ -1925,6 +2375,7 @@
     if (!assign) return;
     const ex = assign.exercises[exIdx];
     if (!ex || !ex.name) return;
+    if (ex.status === "done") return;
 
     const updates = {};
     if (ex.status === "pending") {
@@ -1939,13 +2390,23 @@
         state.patients[assign.patientId].fallEduCompleted = true;
         updates[`patients/${assign.patientId}/fallEduCompleted`] = true;
       }
-    } else {
-      ex.status = "pending";
-      ex.startedAt = null;
-      ex.durationMin = 0;
     }
     updates[`todaySchedule/${sessKey}/${groupKey}/${slotIdx}/exercises/${exIdx}`] = ex;
     saveState(updates);
+  };
+
+  window.mistakeResetExercise = (sessNum, isRenal, slotIdx, exIdx) => {
+    const sessKey = sessNum === 1 ? "session1" : "session2";
+    const groupKey = isRenal ? "renal" : "slots";
+    const assign = state.todaySchedule?.[sessKey]?.[groupKey]?.[slotIdx];
+    if (!assign) return;
+    const ex = assign.exercises[exIdx];
+    if (!ex || !ex.name) return;
+    if (!confirm(`【錯誤登記】確定要將已完成的「${ex.name}」重設為未開始嗎？`)) return;
+    ex.status = "pending";
+    ex.startedAt = null;
+    ex.durationMin = 0;
+    saveState({ [`todaySchedule/${sessKey}/${groupKey}/${slotIdx}/exercises/${exIdx}`]: ex });
   };
 
   window.quickSwapInExercise = (sessNum, slotIdx, exName, isAdHoc) => {
@@ -1955,7 +2416,6 @@
     while (assign.exercises.length < 6) {
       assign.exercises.push({ name: "", isAutoFallEdu: false, isAdHoc: false, status: "pending", startedAt: null, targetMin: state.settings?.defaultCountdownMin || 15, durationMin: 0 });
     }
-
     let targetIdx = assign.exercises.findIndex(e => !e.name);
     if (targetIdx === -1) {
       for (let i = assign.exercises.length - 1; i >= 0; i--) {
@@ -1963,16 +2423,10 @@
       }
     }
     if (targetIdx === -1) targetIdx = assign.exercises.length - 1;
-
     const meta = getExerciseMeta(exName);
     assign.exercises[targetIdx] = {
-      name: exName,
-      isAutoFallEdu: false,
-      isAdHoc: Boolean(isAdHoc),
-      status: "pending",
-      startedAt: null,
-      targetMin: meta.min || state.settings?.defaultCountdownMin || 15,
-      durationMin: 0
+      name: exName, isAutoFallEdu: false, isAdHoc: Boolean(isAdHoc),
+      status: "pending", startedAt: null, targetMin: meta.min || state.settings?.defaultCountdownMin || 15, durationMin: 0
     };
     saveState({ [`todaySchedule/${sessKey}/slots/${slotIdx}/exercises/${targetIdx}`]: assign.exercises[targetIdx] });
   };
@@ -1985,51 +2439,82 @@
     input.value = "";
   };
 
-  window.openBpTimerModal = (sessNum, isRenal, slotIdx, exIdx) => {
+  window.openBpOnlyModal = (sessNum, isRenal, slotIdx) => {
     const sessKey = sessNum === 1 ? "session1" : "session2";
     const groupKey = isRenal ? "renal" : "slots";
     const assign = state.todaySchedule?.[sessKey]?.[groupKey]?.[slotIdx];
     if (!assign) return;
     const p = state.patients[assign.patientId];
-    const ex = assign.exercises?.[exIdx];
-    const defaultMin = state.settings?.defaultCountdownMin || 15;
     const modal = document.getElementById("modal-box");
     const backdrop = document.getElementById("modal-backdrop");
     modal.innerHTML = `
       <div class="space-y-4">
         <div class="flex justify-between items-center border-b pb-2">
-          <h3 class="font-black text-base">🩺 血壓脈搏 (BP/P) 與倒數時間：${getDisplayName(p)}</h3>
+          <h3 class="font-black text-base">🩺 血壓脈搏 (BP/P)：${getDisplayName(p)}</h3>
           <button onclick="closeModal()" class="text-slate-400 font-black text-xl">✕</button>
         </div>
         <div class="grid grid-cols-2 gap-3 text-xs">
           <div><label class="font-bold block mb-1">運動前 Pre BP / Pulse：</label><input id="modal-pre-bp" value="${assign.preBp || ""}" placeholder="例如 128/76, P72" class="w-full border rounded px-2.5 py-2" /></div>
           <div><label class="font-bold block mb-1">運動後 Post BP / Pulse：</label><input id="modal-post-bp" value="${assign.postBp || ""}" placeholder="例如 134/80, P78" class="w-full border rounded px-2.5 py-2" /></div>
         </div>
-        ${ex && ex.name ? `<div class="bg-slate-50 p-3 rounded-lg border text-xs space-y-2"><div class="font-bold">設定【${ex.name}】目標倒數分鐘數：</div><input id="modal-ex-target-min" type="number" min="1" max="120" value="${ex.targetMin || defaultMin}" class="border rounded px-3 py-1.5 w-32 font-mono font-bold" /> 分鐘</div>` : ""}
         <div class="flex justify-end gap-2 pt-2 border-t">
           <button onclick="closeModal()" class="px-4 py-2 rounded bg-slate-200 text-xs font-bold">取消</button>
-          <button onclick="saveBpAndManualTime(${sessNum}, ${isRenal}, ${slotIdx}, ${exIdx})" class="px-4 py-2 rounded bg-teal-600 text-white text-xs font-bold">💾 儲存並同步</button>
+          <button onclick="saveBpOnly(${sessNum}, ${isRenal}, ${slotIdx})" class="px-4 py-2 rounded bg-teal-600 text-white text-xs font-bold">💾 儲存 BP</button>
         </div>
       </div>
     `;
     backdrop.classList.remove("hidden"); backdrop.classList.add("flex");
   };
 
-  window.saveBpAndManualTime = (sessNum, isRenal, slotIdx, exIdx) => {
+  window.saveBpOnly = (sessNum, isRenal, slotIdx) => {
     const sessKey = sessNum === 1 ? "session1" : "session2";
     const groupKey = isRenal ? "renal" : "slots";
     const assign = state.todaySchedule?.[sessKey]?.[groupKey]?.[slotIdx];
     if (!assign) return;
     assign.preBp = document.getElementById("modal-pre-bp").value.trim();
     assign.postBp = document.getElementById("modal-post-bp").value.trim();
-    const minInput = document.getElementById("modal-ex-target-min");
-    const ex = assign.exercises?.[exIdx];
-    if (minInput && ex && ex.name) {
-      ex.targetMin = Math.max(1, parseInt(minInput.value || "15", 10));
-      if (ex.status === "done") ex.durationMin = ex.targetMin;
-    }
     closeModal();
     saveState({ [`todaySchedule/${sessKey}/${groupKey}/${slotIdx}`]: assign });
+  };
+
+  window.openQrTimerOnlyModal = (sessNum, isRenal, slotIdx, exIdx) => {
+    const sessKey = sessNum === 1 ? "session1" : "session2";
+    const groupKey = isRenal ? "renal" : "slots";
+    const assign = state.todaySchedule?.[sessKey]?.[groupKey]?.[slotIdx];
+    if (!assign) return;
+    const ex = assign.exercises?.[exIdx];
+    if (!ex || !ex.name) return;
+    const defaultMin = state.settings?.defaultCountdownMin || 15;
+    const modal = document.getElementById("modal-box");
+    const backdrop = document.getElementById("modal-backdrop");
+    modal.innerHTML = `
+      <div class="space-y-4">
+        <div class="flex justify-between items-center border-b pb-2">
+          <h3 class="font-black text-base">⏱️ 調整倒數時間：${ex.name}</h3>
+          <button onclick="closeModal()" class="text-slate-400 font-black text-xl">✕</button>
+        </div>
+        <div class="text-xs space-y-2">
+          <label class="font-bold block">目標倒數分鐘數：</label>
+          <input id="modal-ex-target-min" type="number" min="1" max="120" value="${ex.targetMin || defaultMin}" class="border rounded px-3 py-1.5 w-32 font-mono font-bold" /> 分鐘
+        </div>
+        <div class="flex justify-end gap-2 pt-2 border-t">
+          <button onclick="closeModal()" class="px-4 py-2 rounded bg-slate-200 text-xs font-bold">取消</button>
+          <button onclick="saveQrTimerOnly(${sessNum}, ${isRenal}, ${slotIdx}, ${exIdx})" class="px-4 py-2 rounded bg-teal-600 text-white text-xs font-bold">💾 儲存時間</button>
+        </div>
+      </div>
+    `;
+    backdrop.classList.remove("hidden"); backdrop.classList.add("flex");
+  };
+
+  window.saveQrTimerOnly = (sessNum, isRenal, slotIdx, exIdx) => {
+    const sessKey = sessNum === 1 ? "session1" : "session2";
+    const groupKey = isRenal ? "renal" : "slots";
+    const assign = state.todaySchedule?.[sessKey]?.[groupKey]?.[slotIdx];
+    const ex = assign?.exercises?.[exIdx];
+    if (!ex) return;
+    ex.targetMin = Math.max(1, parseInt(document.getElementById("modal-ex-target-min")?.value || "15", 10));
+    closeModal();
+    saveState({ [`todaySchedule/${sessKey}/${groupKey}/${slotIdx}/exercises/${exIdx}`]: ex });
   };
 
   function buildCmsTextForPatient(pid) {
@@ -2057,7 +2542,7 @@
 
     const tpl = state.settings?.cmsTemplate || "DRC Physiotherapy Training ({date}): Mobility: {mobility}. Exercises: {exercises}.";
     return tpl
-      .replace("{date}", state.todaySchedule?.date || "")
+      .replace("{date}", formatDateWithWeekday(state.todaySchedule?.date))
       .replace("{mobility}", formatMobilitySummary(p) || "as assessed")
       .replace("{exercises}", doneEx)
       .replace("{bp}", bpText)
@@ -2082,7 +2567,7 @@
     if (!ptPatients.length) return alert("無相關病人資料");
     const ptObj = (state.settings?.therapists || []).find(t => t.name === ptName);
     const toEmail = ptObj?.email || "";
-    const dateStr = state.todaySchedule?.date || "";
+    const dateStr = formatDateWithWeekday(state.todaySchedule?.date);
     const bodyLines = ptPatients.map((p, idx) => `=== ${idx + 1}. ${getDisplayName(p)} (${p.id}) ===\n${buildCmsTextForPatient(p.id)}`).join("\n\n");
     window.location.href = `mailto:${toEmail}?subject=${encodeURIComponent(`TWH DRC Documentation (${dateStr}) - ${ptName}`)}&body=${encodeURIComponent(bodyLines)}`;
   };
@@ -2118,7 +2603,7 @@
       const p = state.patients[a.patientId];
       return `=== ${i + 1}. ${getDisplayName(p)} (${p?.id || ""}) ===\n${buildCmsTextForPatient(a.patientId)}`;
     }).join("\n\n");
-    window.location.href = `mailto:${toEmail}?subject=${encodeURIComponent(`TWH DRC All Cases Documentation (${state.todaySchedule?.date || ""}) - ${receiver}`)}&body=${encodeURIComponent(bodyLines)}`;
+    window.location.href = `mailto:${toEmail}?subject=${encodeURIComponent(`TWH DRC All Cases Documentation (${formatDateWithWeekday(state.todaySchedule?.date)}) - ${receiver}`)}&body=${encodeURIComponent(bodyLines)}`;
   };
 
   window.saveDefaultCountdown = () => {
@@ -2154,7 +2639,8 @@
   window.settingsAddExercise = () => {
     const cat = document.getElementById("set-ex-cat").value;
     const name = document.getElementById("set-ex-newname").value.trim();
-    const desc = document.getElementById("set-ex-newdesc").value.trim() || name;
+    const rawDesc = document.getElementById("set-ex-newdesc").value.trim();
+    const desc = rawDesc || translateExerciseToGymBoardEnglish(name);
     const min = Math.max(1, parseInt(document.getElementById("set-ex-newmin").value || "15", 10));
     if (!name) return alert("請輸入運動或電療名稱！");
     if (!state.exerciseLibrary[cat]) state.exerciseLibrary[cat] = [];
@@ -2183,27 +2669,6 @@
       state.patients[pid].status = "sub";
       saveState({ [`patients/${pid}/status`]: "sub" });
     }
-  };
-
-  window.applyDayDefaultsToToday = (dow) => {
-    const cands = Object.values(state.patients).filter(p => (p.status === "active" || p.status === "new") && (p.days || []).includes(dow));
-    const regularCands = cands.filter(p => !p.isRenal);
-    const renalCands = cands.filter(p => p.isRenal);
-    const defaultMin = state.settings?.defaultCountdownMin || 15;
-    const buildSession = (list, rList) => {
-      const slots = {};
-      for (let i = 1; i <= 15; i++) slots[i] = list[i - 1] ? createSlotAssignment(list[i - 1], defaultMin) : null;
-      const renal = {};
-      for (let r = 1; r <= 2; r++) renal[r] = rList[r - 1] ? createSlotAssignment(rList[r - 1], defaultMin) : null;
-      return { slots, renal };
-    };
-    state.todaySchedule = {
-      date: new Date().toISOString().split("T")[0],
-      session1: buildSession(regularCands.slice(0, 10), renalCands.slice(0, 1)),
-      session2: buildSession(regularCands.slice(10, 20), renalCands.slice(1, 2))
-    };
-    adminTab = "today";
-    saveState({ todaySchedule: state.todaySchedule });
   };
 
   window.exportFullBackup = () => {
@@ -2242,9 +2707,9 @@
     const newPatientObj = {
       id, maskedName: maskPatientName(rawName), gender, status: "new", days: [], isRenal: false,
       pt: "待分配", affectedSide: "無", assistLevel: "SBA", aidType: "W/C", aidExtras: [],
-      fallRiskCount: 0, fallEduCompleted: false, smartRehab: false,
+      fallRiskCount: 0, fallEduCompleted: false, needsEval: true, smartRehab: false,
       reviewDate: "", finalDate: "", reviewDone: false, finalDone: false,
-      exercises: [], notes: "新症待評估", noteQrOnly: false
+      exercises: [], notes: "新症待評估", noteQrOnly: false, outcomeStages: createEmptyStageRecords()
     };
     state.patients[id] = newPatientObj;
     input.value = "";
@@ -2354,6 +2819,22 @@
     "* 高危行為 / 專注力欠佳 (Risky behaviour - 需通知姑娘加三角貼)"
   ];
 
+  function renderSideSelectorButtons(currentSide) {
+    const sides = ["L", "R", "Bi", "無"];
+    return sides.map(s => {
+      const active = (currentSide || "無") === s;
+      const leftCls = s === "L" || s === "Bi" ? "text-rose-700 bg-rose-50" : "text-emerald-700 bg-emerald-50";
+      const rightCls = s === "R" || s === "Bi" ? "text-rose-700 bg-rose-50" : "text-emerald-700 bg-emerald-50";
+      return `
+        <button type="button" onclick="selectEditSide('${s}')" data-side-btn="${s}" class="inline-flex items-center rounded border font-bold overflow-hidden ${active ? 'ring-2 ring-sky-900 border-sky-950 bg-sky-900 text-white' : 'bg-white text-slate-700 border-slate-300'}">
+          <span class="px-1.5 py-1 ${leftCls}">左</span>
+          <span class="px-1.5 py-1 ${rightCls}">右</span>
+          <span class="px-2 py-1 text-xs">${s}</span>
+        </button>
+      `;
+    }).join("");
+  }
+
   window.openNewPatientModal = () => {
     const modal = document.getElementById("modal-box");
     const backdrop = document.getElementById("modal-backdrop");
@@ -2408,27 +2889,12 @@
     localStorage.setItem(USB_MAP_STORAGE_KEY, JSON.stringify(localNameMap));
 
     const newObj = {
-      id,
-      maskedName: maskPatientName(rawName),
-      gender: document.getElementById("new-pt-gender")?.value || "M",
-      status: document.getElementById("new-pt-status").value,
-      days: [],
-      isRenal: false,
-      pt: document.getElementById("new-pt-therapist").value.trim(),
-      affectedSide: "無",
-      assistLevel: "SBA",
-      aidType: "Unaided",
-      aidExtras: [],
-      fallRiskCount: 0,
-      fallEduCompleted: false,
-      smartRehab: false,
-      reviewDate: "",
-      finalDate: "",
-      reviewDone: false,
-      finalDone: false,
-      exercises: [],
-      notes: "",
-      noteQrOnly: false
+      id, maskedName: maskPatientName(rawName), gender: document.getElementById("new-pt-gender")?.value || "M",
+      status: document.getElementById("new-pt-status").value, days: [], isRenal: false,
+      pt: document.getElementById("new-pt-therapist").value.trim(), affectedSide: "無", assistLevel: "SBA",
+      aidType: "Unaided", aidExtras: [], fallRiskCount: 0, fallEduCompleted: false, needsEval: true, smartRehab: false,
+      reviewDate: "", finalDate: "", reviewDone: false, finalDone: false,
+      exercises: [], notes: "", noteQrOnly: false, outcomeStages: createEmptyStageRecords()
     };
     state.patients[id] = newObj;
     await autoSyncEncryptedVault();
@@ -2445,7 +2911,6 @@
     const modal = document.getElementById("modal-box");
     const backdrop = document.getElementById("modal-backdrop");
 
-    const sides = ["L", "R", "Bi", "無"];
     const assists = ["Indep", "SBA", "1A", "2A", "不宜行"];
     const aids = ["W/C", "Frame", "Rollator", "Quad", "Stick", "Unaided", "Topro"];
     const extras = ["Gaiter", "綁腳", "AFO"];
@@ -2497,16 +2962,9 @@
         <div class="bg-slate-50 border border-slate-200 rounded-xl p-3 space-y-2.5 text-xs">
           <div class="grid grid-cols-1 md:grid-cols-2 gap-3">
             <div>
-              <div class="font-bold text-slate-700 mb-1">患側（健側淺綠、患側紅色）：</div>
-              <div class="flex flex-wrap gap-1">
-                ${sides.map(s => {
-                  const active = (p.affectedSide || "無") === s;
-                  const tag = s === "L" ? '<span class="text-emerald-700">左</span>/<span class="text-rose-700">右</span> L'
-                    : s === "R" ? '<span class="text-emerald-700">左</span>/<span class="text-rose-700">右</span> R'
-                    : s === "Bi" ? '<span class="text-rose-700">左</span>/<span class="text-rose-700">右</span> Bi'
-                    : '<span class="text-emerald-700">左</span>/<span class="text-rose-700">右</span> 無';
-                  return `<button type="button" onclick="selectEditSide('${s}')" data-side-btn="${s}" class="px-2 py-1 rounded border font-bold ${active ? 'bg-sky-900 text-white border-sky-950' : 'bg-white text-slate-700 border-slate-300'}">${tag}</button>`;
-                }).join("")}
+              <div class="font-bold text-slate-700 mb-1">患側（紅＝患側、綠＝正常；無患側不顯示）：</div>
+              <div class="flex flex-wrap gap-1.5" id="edit-side-group">
+                ${renderSideSelectorButtons(p.affectedSide)}
               </div>
               <input type="hidden" id="edit-side" value="${p.affectedSide || "無"}" />
             </div>
@@ -2546,10 +3004,16 @@
         </div>
 
         <div class="bg-slate-50 p-3 rounded-xl border space-y-2 text-xs">
-          <label class="flex items-center gap-1.5 font-black text-cyan-800 cursor-pointer">
-            <input id="edit-sr" type="checkbox" ${p.smartRehab ? "checked" : ""} class="accent-cyan-600 w-4 h-4" />
-            <span>啟用 Smart Rehab 標記</span>
-          </label>
+          <div class="flex flex-wrap items-center gap-4">
+            <label class="flex items-center gap-1.5 font-black text-cyan-800 cursor-pointer">
+              <input id="edit-sr" type="checkbox" ${p.smartRehab ? "checked" : ""} class="accent-cyan-600 w-4 h-4" />
+              <span>啟用 Smart Rehab 標記</span>
+            </label>
+            <label class="flex items-center gap-1.5 font-black text-indigo-800 cursor-pointer">
+              <input id="edit-needs-eval" type="checkbox" ${p.needsEval ? "checked" : ""} class="accent-indigo-600 w-4 h-4" />
+              <span>顯示「階段紀錄」按鈕</span>
+            </label>
+          </div>
           <div class="grid grid-cols-1 sm:grid-cols-2 gap-3 pt-1">
             <div class="flex items-center gap-2">
               <span class="font-bold">預計 Review：</span>
@@ -2589,7 +3053,7 @@
         </div>
 
         <div class="space-y-2 text-xs">
-          <label class="font-black block">運動 / 電療 / 痛症處方庫（共 6 格，日常預設帶入）：</label>
+          <label class="font-black block">運動 / 電療 / 痛症處方庫（共 6 格）：</label>
           <div class="grid grid-cols-2 sm:grid-cols-3 gap-2">
             ${[0,1,2,3,4,5].map(i => `
               <div>
@@ -2626,10 +3090,8 @@
 
   window.selectEditSide = (val) => {
     document.getElementById("edit-side").value = val;
-    document.querySelectorAll("[data-side-btn]").forEach(btn => {
-      const active = btn.getAttribute("data-side-btn") === val;
-      btn.className = `px-2 py-1 rounded border font-bold ${active ? 'bg-sky-900 text-white border-sky-950' : 'bg-white text-slate-700 border-slate-300'}`;
-    });
+    const grp = document.getElementById("edit-side-group");
+    if (grp) grp.innerHTML = renderSideSelectorButtons(val);
   };
   window.selectEditAssist = (val) => {
     document.getElementById("edit-assist").value = val;
@@ -2675,6 +3137,7 @@
     p.aidExtras = Array.from(document.querySelectorAll(".edit-aid-extra:checked")).map(cb => cb.value);
     p.isRenal = document.getElementById("edit-renal").value === "true";
     p.smartRehab = document.getElementById("edit-sr").checked;
+    p.needsEval = Boolean(document.getElementById("edit-needs-eval")?.checked);
     p.reviewDate = document.getElementById("edit-rev-date").value;
     p.reviewDone = document.getElementById("edit-rev-done").checked;
     p.finalDate = document.getElementById("edit-fin-date").value;
@@ -2699,7 +3162,7 @@
     const backdrop = document.getElementById("modal-backdrop");
     modal.innerHTML = `
       <div class="space-y-3">
-        <h3 class="font-black text-lg text-teal-800">☀️ 今日預設名單確認 (${state.todaySchedule?.date || ""})</h3>
+        <h3 class="font-black text-lg text-teal-800">☀️ 今日預設名單確認 (${formatDateWithWeekday(state.todaySchedule?.date)})</h3>
         <div class="grid grid-cols-2 gap-3 text-xs max-h-72 overflow-y-auto">
           <div class="bg-sky-50 p-2.5 rounded-lg border border-sky-200">
             <div class="font-black text-sky-900 mb-1">第一節 (09:30-10:40)</div>
