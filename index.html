@@ -308,7 +308,6 @@
     return lib;
   }
 
-  // gym-board 語法翻譯邏輯：將中英混合運動／電療／部位詞彙轉譯為標準英文復康語句
   function translateExerciseToGymBoardEnglish(rawName) {
     if (!rawName) return "as prescribed";
     let text = rawName.trim();
@@ -547,7 +546,7 @@
   }
 
   // =========================================================================
-  // 5. 去識別化初始資料庫種子 (含三階段評估紀錄與週五下週預排結構)
+  // 5. 去識別化初始資料庫種子
   // =========================================================================
   function createEmptyStageRecords() {
     return {
@@ -1413,7 +1412,7 @@
   }
 
   // =========================================================================
-  // 11. 星期五下週預排 (每日分一二節 + 實際日期 + 刪除/常規/換節/畢業/評 + 分類空位選單)
+  // 11. 星期五下週預排
   // =========================================================================
   function renderAdminWeeklyTab() {
     const dayNames = { 1: "星期一", 2: "星期二", 3: "星期三", 4: "星期四", 5: "星期五" };
@@ -1557,11 +1556,10 @@
     alert(`📞 已將星期${["日","一","二","三","四","五","六"][dow]}預排名單 CALL 入今日排程（${formatDateWithWeekday(todayStr)}）！`);
   };
 
-  // 分類清晰的名單加入病人彈窗（新症預先輸入名稱 + 常規按預設日 + 腎科 + 替假）
   window.openCategorizedPatientPicker = (targetMode, arg1, arg2, arg3) => {
     const allPts = Object.values(state.patients).filter(p => p.status !== "graduated");
     const dayNames = { 1: "星期一", 2: "星期二", 3: "星期三", 4: "星期四", 5: "星期五" };
-    const regularByDay = { 1: [], 2: [], 3: [], 4: [], 5: [], other: [] };
+    const regularByDay = { 1: [], 2: [], 3: [], 4: [], 5: [] };
     const renalPts = [];
     const subPts = [];
 
@@ -1569,11 +1567,9 @@
       if (p.status === "sub") { subPts.push(p); return; }
       if (p.isRenal) { renalPts.push(p); return; }
       const days = p.days || [];
-      let matched = false;
       [1,2,3,4,5].forEach(d => {
-        if (days.includes(d)) { regularByDay[d].push(p); matched = true; }
+        if (days.includes(d)) regularByDay[d].push(p);
       });
-      if (!matched) regularByDay.other.push(p);
     });
 
     const renderOpt = (p) => `<option value="${p.id}">${getDisplayName(p)} (${p.gender === 'F' ? '女' : '男'} · ${p.pt})</option>`;
@@ -1587,7 +1583,6 @@
           <button onclick="closeModal()" class="text-slate-400 font-black text-xl">✕</button>
         </div>
 
-        <!-- 1. 新症預先輸入名稱 -->
         <div class="bg-emerald-50 border border-emerald-200 rounded-xl p-3 space-y-2 text-xs">
           <div class="font-black text-emerald-900">1. 新症（預先輸入名稱並加入）：</div>
           <div class="flex flex-wrap gap-2">
@@ -1600,7 +1595,6 @@
           </div>
         </div>
 
-        <!-- 2. 常規症按預設上課日分類 -->
         <div class="bg-slate-50 border border-slate-200 rounded-xl p-3 space-y-2 text-xs">
           <div class="font-black text-slate-800">2. 常規症（按預設上課星期分類）：</div>
           <div class="grid grid-cols-1 sm:grid-cols-2 gap-2">
@@ -1616,7 +1610,6 @@
           </div>
         </div>
 
-        <!-- 3. 腎科 & 4. 替假 -->
         <div class="grid grid-cols-1 sm:grid-cols-2 gap-3 text-xs">
           <div class="bg-purple-50 border border-purple-200 rounded-xl p-3 space-y-1.5">
             <div class="font-black text-purple-900">3. 腎科 (${renalPts.length})：</div>
@@ -1684,7 +1677,7 @@
   };
 
   // =========================================================================
-  // 12. 三階段評估紀錄彈窗 (10MWT / 6MWT 距離/SPO2/心跳/Post BP/RPE/備註 / TUG / DTUG)
+  // 12. 三階段評估紀錄彈窗
   // =========================================================================
   window.openOutcomeStagesModal = (pid) => {
     const p = state.patients[pid];
@@ -1762,10 +1755,9 @@
   // =========================================================================
   // 13. 視圖 3 & 4：助理簡化頁 + QR Code 頁面
   // =========================================================================
-  function renderAdminWeeklyTabHeader() { return ""; }
-
   function renderAdminPatientsTab() {
     const list = Object.values(state.patients).filter(p => p.status !== "graduated");
+    const wkMap = { 1: "一", 2: "二", 3: "三", 4: "四", 5: "五" };
     return `
       <div class="bg-white rounded-xl p-4 shadow-sm space-y-3">
         <div class="flex flex-wrap justify-between items-center gap-2">
@@ -1779,6 +1771,7 @@
                 <th class="p-2">代號</th>
                 <th class="p-2">姓名</th>
                 <th class="p-2">性別</th>
+                <th class="p-2">上課星期</th>
                 <th class="p-2">狀態</th>
                 <th class="p-2">負責</th>
                 <th class="p-2">建議協助</th>
@@ -1793,6 +1786,7 @@
                   <td class="p-2 font-mono text-slate-500">${p.id}</td>
                   <td class="p-2 font-black text-sm ${getGenderTextClass(p.gender)}">${getDisplayName(p)} ${p.isRenal ? '<span class="bg-purple-100 text-purple-800 text-[10px] px-1 rounded">腎</span>' : ''}</td>
                   <td class="p-2 font-bold ${getGenderTextClass(p.gender)}">${p.gender === 'F' ? '女' : '男'}</td>
+                  <td class="p-2 font-bold text-teal-800">${(p.days || []).map(d => wkMap[d]).filter(Boolean).join("、") || "-"}</td>
                   <td class="p-2">${p.status === 'new' ? 'NEW' : p.status === 'sub' ? '替假' : 'Active'}</td>
                   <td class="p-2"><span class="px-1.5 py-0.5 rounded text-[11px] font-bold ${getTherapistBadgeClass(p.pt)}">${p.pt || "-"}</span></td>
                   <td class="p-2">${formatMobilitySummary(p)}</td>
@@ -2007,7 +2001,6 @@
     const p = assign ? state.patients[assign.patientId] : null;
     const isS1 = qrSession === 1;
     const bannerClass = isS1 ? "bg-sky-700 text-white" : "bg-amber-500 text-slate-950";
-    const showBp = needsBpMonitoring(p, assign);
     const showEvalBtn = shouldShowStageEvalButton(p);
     const defaultMin = state.settings?.defaultCountdownMin || 15;
     const allEx = getAllExerciseOptions();
@@ -2311,7 +2304,7 @@
   }
 
   // =========================================================================
-  // 15. 互動邏輯：運動進度鎖定(僅錯誤登記可重設)、BP、QR改時、CMS翻譯
+  // 15. 互動邏輯
   // =========================================================================
   window.setAdminTab = (t) => { adminTab = t; render(); };
   window.setAdminSession = (s) => { adminSelectedSession = s; render(); };
@@ -2367,7 +2360,6 @@
     }
   };
 
-  // 已完成(done)不會隨便按回還原，必須透過 mistakeResetExercise (錯誤登記)
   window.cycleExerciseStatus = (sessNum, isRenal, slotIdx, exIdx) => {
     const sessKey = sessNum === 1 ? "session1" : "session2";
     const groupKey = isRenal ? "renal" : "slots";
@@ -2757,7 +2749,7 @@
   };
 
   // =========================================================================
-  // 16. FRIDs 附件參考視窗 + 病人編輯彈窗
+  // 16. FRIDs 附件參考視窗 + 病人編輯彈窗（含預設上課星期一至五可多選）
   // =========================================================================
   window.openFridReferenceModal = () => {
     const modal = document.getElementById("modal-box");
@@ -2835,6 +2827,44 @@
     }).join("");
   }
 
+  function renderWeekdayMultiButtons(selectedDays = [], attrPrefix = "edit-day-btn") {
+    const list = [
+      { d: 1, label: "一" },
+      { d: 2, label: "二" },
+      { d: 3, label: "三" },
+      { d: 4, label: "四" },
+      { d: 5, label: "五" }
+    ];
+    return list.map(({ d, label }) => {
+      const active = Array.isArray(selectedDays) && selectedDays.includes(d);
+      return `
+        <button
+          type="button"
+          data-${attrPrefix}="${d}"
+          data-selected="${active ? "1" : "0"}"
+          onclick="toggleWeekdayBtn('${attrPrefix}', ${d})"
+          class="px-3 py-1 rounded-lg border font-black transition ${
+            active
+              ? "bg-teal-600 text-white border-teal-700"
+              : "bg-white text-slate-700 border-slate-300 hover:bg-teal-100"
+          }"
+        >${label}</button>
+      `;
+    }).join("");
+  }
+
+  window.toggleWeekdayBtn = (attrPrefix, d) => {
+    const btn = document.querySelector(`[data-${attrPrefix}="${d}"]`);
+    if (!btn) return;
+    const nextActive = btn.getAttribute("data-selected") !== "1";
+    btn.setAttribute("data-selected", nextActive ? "1" : "0");
+    btn.className = `px-3 py-1 rounded-lg border font-black transition ${
+      nextActive
+        ? "bg-teal-600 text-white border-teal-700"
+        : "bg-white text-slate-700 border-slate-300 hover:bg-teal-100"
+    }`;
+  };
+
   window.openNewPatientModal = () => {
     const modal = document.getElementById("modal-box");
     const backdrop = document.getElementById("modal-backdrop");
@@ -2870,6 +2900,10 @@
               </select>
             </div>
           </div>
+          <div class="bg-teal-50/70 border border-teal-200 rounded-xl p-2.5 space-y-1.5">
+            <div class="font-bold text-teal-950">預設上課星期（一至五，可多選）：</div>
+            <div class="flex flex-wrap gap-1.5">${renderWeekdayMultiButtons([], "new-day-btn")}</div>
+          </div>
         </div>
         <div class="flex justify-end gap-2 pt-2 border-t">
           <button onclick="closeModal()" class="px-4 py-2 rounded-lg bg-slate-200 text-xs font-bold">取消</button>
@@ -2888,11 +2922,17 @@
     localNameMap[id] = rawName;
     localStorage.setItem(USB_MAP_STORAGE_KEY, JSON.stringify(localNameMap));
 
+    const selectedDays = Array.from(document.querySelectorAll('[data-new-day-btn][data-selected="1"]'))
+      .map(btn => parseInt(btn.getAttribute("data-new-day-btn"), 10))
+      .filter(n => n >= 1 && n <= 5)
+      .sort((a, b) => a - b);
+
+    const statusVal = document.getElementById("new-pt-status").value;
     const newObj = {
       id, maskedName: maskPatientName(rawName), gender: document.getElementById("new-pt-gender")?.value || "M",
-      status: document.getElementById("new-pt-status").value, days: [], isRenal: false,
+      status: statusVal, days: selectedDays, isRenal: false,
       pt: document.getElementById("new-pt-therapist").value.trim(), affectedSide: "無", assistLevel: "SBA",
-      aidType: "Unaided", aidExtras: [], fallRiskCount: 0, fallEduCompleted: false, needsEval: true, smartRehab: false,
+      aidType: "Unaided", aidExtras: [], fallRiskCount: 0, fallEduCompleted: false, needsEval: statusVal === "new", smartRehab: false,
       reviewDate: "", finalDate: "", reviewDone: false, finalDone: false,
       exercises: [], notes: "", noteQrOnly: false, outcomeStages: createEmptyStageRecords()
     };
@@ -2956,6 +2996,13 @@
               <option value="false" ${!p.isRenal ? "selected" : ""}>否</option>
               <option value="true" ${p.isRenal ? "selected" : ""}>是 (Renal)</option>
             </select>
+          </div>
+        </div>
+
+        <div class="bg-teal-50/70 border border-teal-200 rounded-xl p-3 space-y-2 text-xs">
+          <div class="font-bold text-teal-950">預設上課星期（一至五，可多選）：</div>
+          <div class="flex flex-wrap gap-1.5" id="edit-days-group">
+            ${renderWeekdayMultiButtons(p.days || [], "edit-day-btn")}
           </div>
         </div>
 
@@ -3131,6 +3178,10 @@
     p.gender = document.getElementById("edit-gender")?.value || "M";
     p.pt = document.getElementById("edit-pt").value.trim();
     p.status = document.getElementById("edit-status").value;
+    p.days = Array.from(document.querySelectorAll('[data-edit-day-btn][data-selected="1"]'))
+      .map(btn => parseInt(btn.getAttribute("data-edit-day-btn"), 10))
+      .filter(n => n >= 1 && n <= 5)
+      .sort((a, b) => a - b);
     p.affectedSide = document.getElementById("edit-side")?.value || "無";
     p.assistLevel = document.getElementById("edit-assist")?.value || "SBA";
     p.aidType = document.getElementById("edit-aid-type")?.value || "Unaided";
@@ -3196,7 +3247,7 @@
   };
 
   // =========================================================================
-  // 17. 主渲染引擎與 15 分鐘實時倒數檢查（夠鐘自動觸發大電視紅框）
+  // 17. 主渲染引擎與 15 分鐘實時倒數檢查
   // =========================================================================
   function render() {
     updateNavHighlight();
