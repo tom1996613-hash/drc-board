@@ -151,7 +151,7 @@
   // =========================================================================
   // 2. 狀態與視圖變數前置宣告
   // =========================================================================
-  const LOCAL_STATE_KEY = "TWH_DRC_SYSTEM_STATE_V12";
+  const LOCAL_STATE_KEY = "TWH_DRC_SYSTEM_STATE_V13";
   const USB_MAP_STORAGE_KEY = "TWH_DRC_LOCAL_NAME_MAP_V2";
   const SESSION_PWD_KEY = "TWH_DRC_SESSION_MASTER_PWD";
   const SIMPLE_LOCK_SESSION_KEY = "TWH_DRC_SIMPLE_PAGE_UNLOCKED";
@@ -232,6 +232,12 @@
     const fromSettings = toSafeArray(state?.settings?.therapists).map(t => t?.name).filter(Boolean);
     const fromPatients = Object.values(state?.patients || {}).map(p => p?.pt).filter(n => n && n !== "待分配");
     return Array.from(new Set([...fromSettings, ...fromPatients]));
+  }
+
+  // 只有「新症（status === 'new'）且有 fall risk（fallRiskCount > 0）」才會自動跳出預防跌倒教學
+  function shouldAutoAssignFallEdu(patient) {
+    if (!patient) return false;
+    return patient.status === "new" && (patient.fallRiskCount || 0) > 0 && !patient.fallEduCompleted;
   }
 
   // =========================================================================
@@ -794,7 +800,7 @@
         aidType: aidType || "Unaided",
         aidExtras: Array.isArray(aidExtras) ? aidExtras : [],
         fallRiskCount,
-        fallEduCompleted: fallRiskCount > 0 ? true : false,
+        fallEduCompleted: false,
         needsEval: status === "new",
         smartRehab,
         reviewDate: "",
@@ -867,9 +873,10 @@
   }
 
   function createSlotAssignment(patient, countdownMin = 15) {
-    let baseEx = [...toSafeArray(patient.exercises)];
-    if (patient.fallRiskCount > 0 && !patient.fallEduCompleted) {
-      baseEx = ["預防跌倒教學 (Fall Prevention Education)", ...baseEx.filter(e => !e.includes("預防跌倒教學"))].slice(0, 6);
+    let baseEx = [...toSafeArray(patient.exercises)].filter(e => e && !e.includes("預防跌倒教學"));
+    // 只有「新症」且有 fall risk 才自動跳出預防跌倒教學
+    if (shouldAutoAssignFallEdu(patient)) {
+      baseEx = ["預防跌倒教學 (Fall Prevention Education)", ...baseEx].slice(0, 6);
     } else {
       baseEx = baseEx.slice(0, 6);
     }
@@ -897,7 +904,43 @@
     };
   }
 
-  state = JSON.parse(localStorage.getItem(LOCAL_STATE_KEY) || "null") || buildInitialSeedData();
+  // 狀態變為常規(active)時，移除預防跌倒教學
+  function stripFallEduWhenRegular(patient) {
+    if (!patient || patient.status !== "active") return;
+    patient.exercises = toSafeArray(patient.exercises).filter(e => e && !e.includes("預防跌倒教學"));
+    ["session1", "session2"].forEach(sk => {
+      const slots = state?.todaySchedule?.[sk]?.slots || {};
+      for (let i = 1; i <= 15; i++) {
+        const assign = slots[i];
+        if (assign && assign.patientId === patient.id) {
+          const filtered = toSafeArray(assign.exercises).filter(e => e && !e.isAutoFallEdu && !e.name?.includes("預防跌倒教學"));
+          while (filtered.length < 6) {
+            filtered.push({
+              name: "", note: "", isAutoFallEdu: false, isAdHoc: false,
+              status: "pending", startedAt: null, targetMin: state.settings?.defaultCountdownMin || 15, durationMin: 0
+            });
+          }
+          assign.exercises = filtered.slice(0, 6);
+        }
+      }
+    });
+  }
+
+  // 今天名單每次調整後自動向上緊湊排列（所有 Case 向上移）
+  function compactTodaySessionSlots(sessNum) {
+    const sessKey = sessNum === 1 ? "session1" : "session2";
+    if (!state.todaySchedule?.[sessKey]) state.todaySchedule[sessKey] = { slots: {}, renal: {} };
+    const oldSlots = state.todaySchedule[sessKey].slots || {};
+    const ordered = [];
+    for (let i = 1; i <= 15; i++) {
+      if (oldSlots[i] && oldSlots[i].patientId) ordered.push(oldSlots[i]);
+    }
+    const compacted = {};
+    for (let i = 1; i <= 15; i++) {
+      compacted[i] = ordered[i - 1] || null;
+    }
+    state.todaySchedule[sessKey].slots = compacted;
+  }
 
   // =========================================================================
   // 6. 狀態儲存、自動載入當日預排、每日歸檔與防衝突同步層
@@ -943,6 +986,8 @@
         session2: buildSlotsFromPlanRows(makeRows(cands.slice(half)))
       };
     }
+    compactTodaySessionSlots(1);
+    compactTodaySessionSlots(2);
     ensureDailyArchiveSnapshot(todayStr);
   }
 
@@ -1089,6 +1134,9 @@
       if (!p.assistLevel) p.assistLevel = "SBA";
       if (!p.aidType) p.aidType = "Unaided";
       if (!p.outcomeStages) p.outcomeStages = createEmptyStageRecords();
+      if (p.status === "active") {
+        p.exercises = p.exercises.filter(e => e && !e.includes("預防跌倒教學"));
+      }
     });
 
     return merged;
@@ -1959,8 +2007,7 @@
   }
 
   // =========================================================================
-  // 11. 助理安排名單 (?view=assistant)：
-  //     今天名單使用與「未來名單(待定)」同款分組病人 Pool 展示（自動隱藏已排入者）
+  // 11. 助理安排名單 (?view=assistant)
   // =========================================================================
   function renderAssistantView() {
     return `
@@ -1999,9 +2046,9 @@
             <div class="font-black text-sm text-teal-950">一、📋 今天名單（當日使用）</div>
             <ol class="list-decimal pl-4 space-y-1.5 text-slate-800 font-medium">
               <li>上方分組病人 Pool 顯示各組可選病人與其預設上堂星期；點選「+第一節」或「+第二節」即可加入，已加入者會自動從 Pool 消失。</li>
-              <li>早上點名後如有臨時調動，可直接按<strong>「換節」</strong>、<strong>「移除」</strong>或點擊空位加入病人。</li>
-              <li>確認無誤後，按右上角<strong>「🔒 鎖定今天名單」</strong>：鎖定後名單不可更改，系統會將此確認為<strong>當天最終名單</strong>。</li>
-              <li>如中途仍有突發改動，隨時按<strong>「🔓 解鎖修改」</strong>，修改完成後再按一次「🔒 鎖定今天名單」即可。</li>
+              <li>每次調整名單後，所有 Case 會自動向上緊湊排列；如有臨時調動，可直接按<strong>「換節」</strong>或<strong>「移除」</strong>。</li>
+              <li>只有「新症且有跌倒風險」才會自動跳出預防跌倒教學；轉為「常規」後會自動移除。</li>
+              <li>確認無誤後按<strong>「🔒 鎖定今天名單」</strong>確認為當天最終名單（需要改動可隨時解鎖）。</li>
             </ol>
           </div>
 
@@ -2025,7 +2072,6 @@
     backdrop.classList.add("flex");
   };
 
-  // 分頁 1：今天名單（採用與未來名單同款分組病人 Pool + 鎖定/解鎖確認最終名單）
   function renderTodayScheduleAssistantTab() {
     const sessKey = adminSelectedSession === 1 ? "session1" : "session2";
     const sessObj = state.todaySchedule?.[sessKey] || { slots: {} };
@@ -2064,18 +2110,17 @@
 
     return `
       <div class="space-y-4">
-        <!-- 鎖定狀態控制列 -->
         <div class="rounded-xl p-3.5 border-2 flex flex-wrap items-center justify-between gap-3 ${isLocked ? 'bg-emerald-50 border-emerald-400' : 'bg-amber-50 border-amber-300'}">
           <div>
             <div class="font-black text-sm ${isLocked ? 'text-emerald-950' : 'text-amber-950'}">
               ${isLocked
                 ? `🔒 今天名單已鎖定確認為最終名單（${formatDateWithWeekday(todayStr)}）`
-                : `🔓 今天名單尚未鎖定（${formatDateWithWeekday(todayStr)} · 可即時修改）`}
+                : `🔓 今天名單尚未鎖定（${formatDateWithWeekday(todayStr)} · 調整後自動向上緊湊排列）`}
             </div>
             <p class="text-xs text-slate-600 mt-0.5">
               ${isLocked
                 ? "目前已鎖定不能更改（可隨時按右側解鎖再修改）；下星期預排將自動引用此最終名單。"
-                : "名單由預排結果自動更新，確認當天出席與節數無誤後，請按「鎖定今天名單」。"}
+                : "每次加入、移除或換節後，所有 Case 會自動向上移齊；確認後請按「鎖定今天名單」。"}
             </p>
           </div>
           <button type="button" onclick="toggleLockTodaySchedule()" class="px-4 py-2.5 rounded-xl font-black text-sm shadow ${isLocked ? 'bg-slate-900 hover:bg-slate-800 text-white' : 'bg-emerald-600 hover:bg-emerald-700 text-white'}">
@@ -2083,7 +2128,6 @@
           </button>
         </div>
 
-        <!-- 與未來名單同款：分組病人 Pool（顯示預設上堂星期，已選取者自動從 Pool 消失） -->
         <div class="bg-white rounded-xl p-4 shadow-sm border-2 border-teal-200 space-y-3">
           <div class="flex flex-wrap items-center justify-between gap-2 border-b pb-2">
             <h3 class="font-black text-base text-teal-950">👆 今天可選病人 Pool（每位病人只可選一次，加入後自動從下方消失）</h3>
@@ -2119,7 +2163,7 @@
         <div class="grid grid-cols-1 lg:grid-cols-3 gap-4">
           <div class="lg:col-span-2 bg-white rounded-xl p-4 shadow-sm space-y-3">
             <div class="flex items-center justify-between flex-wrap gap-2">
-              <h3 class="font-black text-base">當天出席名單與節數</h3>
+              <h3 class="font-black text-base">當天出席名單與節數（自動向上排齊）</h3>
               <div class="flex gap-1.5">
                 <button onclick="setAdminSession(1)" class="px-3.5 py-1.5 rounded-lg text-xs font-black ${adminSelectedSession === 1 ? 'bg-sky-600 text-white' : 'bg-slate-200'}">第一節 (09:30-10:40)</button>
                 <button onclick="setAdminSession(2)" class="px-3.5 py-1.5 rounded-lg text-xs font-black ${adminSelectedSession === 2 ? 'bg-amber-500 text-slate-950' : 'bg-slate-200'}">第二節 (10:50-11:50)</button>
@@ -2133,7 +2177,7 @@
                   <div class="py-2 flex flex-wrap items-center justify-between gap-2">
                     <div class="flex items-center gap-2 flex-wrap">
                       <span class="font-black px-2 py-0.5 rounded text-xs ${adminSelectedSession === 1 ? 'bg-sky-100 text-sky-800' : 'bg-amber-100 text-amber-800'}">${String(i).padStart(2, "0")}</span>
-                      ${p ? `<span class="font-bold ${getGenderTextClass(p.gender)}">${getDisplayName(p)}</span>${renderInlineMobilityBadge(p)}` : `<span class="text-xs text-slate-400">空置（可從上方 Pool 點選加入）</span>`}
+                      ${p ? `<span class="font-bold ${getGenderTextClass(p.gender)}">${getDisplayName(p)}</span>${renderInlineMobilityBadge(p)}` : `<span class="text-xs text-slate-400">空置</span>`}
                     </div>
                     ${(p && !isLocked) ? `
                       <div class="flex items-center gap-1.5">
@@ -2196,19 +2240,18 @@
 
     const sessKey = sessNum === 1 ? "session1" : "session2";
     if (!state.todaySchedule[sessKey]) state.todaySchedule[sessKey] = { slots: {}, renal: {} };
-    let targetSlot = null;
-    for (let i = 1; i <= 15; i++) {
-      if (!state.todaySchedule[sessKey].slots[i]) { targetSlot = i; break; }
-    }
-    if (!targetSlot) return alert(`第 ${sessNum} 節已滿 15 人！`);
+    const currentCount = Object.values(state.todaySchedule[sessKey].slots || {}).filter(a => a && a.patientId).length;
+    if (currentCount >= 15) return alert(`第 ${sessNum} 節已滿 15 人！`);
 
     const assign = createSlotAssignment(p, state.settings?.defaultCountdownMin || 15);
-    state.todaySchedule[sessKey].slots[targetSlot] = assign;
+    state.todaySchedule[sessKey].slots[currentCount + 1] = assign;
+    compactTodaySessionSlots(sessNum);
+
     const logUpd = recordExerciseAudit({
-      sessNum, slotIdx: targetSlot, patientId: p.id, exerciseName: "(排入今天名單)",
+      sessNum, slotIdx: currentCount + 1, patientId: p.id, exerciseName: "(排入今天名單)",
       prevStatus: "empty", nextStatus: "assigned", targetMin: "", durationMin: "", note: ""
     });
-    saveState({ [`todaySchedule/${sessKey}/slots/${targetSlot}`]: assign, ...logUpd });
+    saveState({ [`todaySchedule/${sessKey}/slots`]: state.todaySchedule[sessKey].slots, ...logUpd });
   };
 
   window.toggleLockTodaySchedule = () => {
@@ -2562,7 +2605,12 @@
       if (nextFlag === "graduated") { p.status = "graduated"; updates[`patients/${p.id}/status`] = "graduated"; }
       else if (nextFlag === "eval") { p.needsEval = true; updates[`patients/${p.id}/needsEval`] = true; }
       else if (nextFlag === "new_case") { p.status = "new"; p.needsEval = true; updates[`patients/${p.id}/status`] = "new"; }
-      else if (nextFlag === "regular") { p.status = "active"; updates[`patients/${p.id}/status`] = "active"; }
+      else if (nextFlag === "regular") {
+        p.status = "active";
+        stripFallEduWhenRegular(p);
+        updates[`patients/${p.id}`] = p;
+        updates["todaySchedule"] = state.todaySchedule;
+      }
     }
     saveState(updates);
   };
@@ -2603,6 +2651,8 @@
       if (confirm(`【${formatDateWithWeekday(targetDate)}】正是今天，是否同時將此預排名單更新至「今天名單」？`)) {
         state.todaySchedule.session1 = buildSlotsFromPlanRows(plan.session1);
         state.todaySchedule.session2 = buildSlotsFromPlanRows(plan.session2);
+        compactTodaySessionSlots(1);
+        compactTodaySessionSlots(2);
         updates["todaySchedule"] = state.todaySchedule;
       }
     }
@@ -2708,11 +2758,12 @@
       const sessKey = sessNum === 1 ? "session1" : "session2";
       const assign = createSlotAssignment(p, state.settings?.defaultCountdownMin || 15);
       state.todaySchedule[sessKey].slots[slotIdx] = assign;
+      compactTodaySessionSlots(sessNum);
       const logUpd = recordExerciseAudit({
         sessNum, slotIdx, patientId: p.id, exerciseName: "(排入今天名單)",
         prevStatus: "empty", nextStatus: "assigned", targetMin: "", durationMin: "", note: ""
       });
-      saveState({ [`todaySchedule/${sessKey}/slots/${slotIdx}`]: assign, ...logUpd });
+      saveState({ [`todaySchedule/${sessKey}/slots`]: state.todaySchedule[sessKey].slots, ...logUpd });
     }
   };
 
@@ -3090,7 +3141,6 @@
 
   // =========================================================================
   // 14. 視圖 5：系統設定頁 (?view=settings)
-  //     支援：修改已加運動字眼、上下更換排位、新增運動、治療師名單與自動備份(年/月/日)
   // =========================================================================
   function renderSettingsView() {
     const defaultMin = state.settings?.defaultCountdownMin || 15;
@@ -3343,7 +3393,7 @@
   }
 
   // =========================================================================
-  // 15. 互動邏輯
+  // 15. 互動邏輯（含每次調整自動向上緊湊排列）
   // =========================================================================
   window.setAdminTab = (t) => { adminTab = String(t || "today"); render(); };
   window.setAdminSession = (s) => { adminSelectedSession = s; render(); };
@@ -3375,11 +3425,12 @@
     const sessKey = sessNum === 1 ? "session1" : "session2";
     const prevAssign = state.todaySchedule[sessKey].slots[slotIdx];
     state.todaySchedule[sessKey].slots[slotIdx] = null;
+    compactTodaySessionSlots(sessNum);
     const logUpd = prevAssign ? recordExerciseAudit({
       sessNum, slotIdx, patientId: prevAssign.patientId, exerciseName: "(移除排程)",
       prevStatus: "assigned", nextStatus: "removed", targetMin: "", durationMin: "", note: ""
     }) : {};
-    saveState({ [`todaySchedule/${sessKey}/slots/${slotIdx}`]: null, ...logUpd });
+    saveState({ [`todaySchedule/${sessKey}/slots`]: state.todaySchedule[sessKey].slots, ...logUpd });
   };
 
   window.swapPatientSession = (sessNum, isRenal, slotIdx) => {
@@ -3389,16 +3440,21 @@
     const toSessNum = sessNum === 1 ? 2 : 1;
     const moving = state.todaySchedule[fromKey].slots[slotIdx];
     if (!moving) return;
-    let targetIdx = null;
-    for (let i = 1; i <= 15; i++) { if (!state.todaySchedule[toKey].slots[i]) { targetIdx = i; break; } }
-    if (!targetIdx) return alert("目標節數已滿！");
-    state.todaySchedule[toKey].slots[targetIdx] = moving;
+    const toCount = Object.values(state.todaySchedule[toKey].slots || {}).filter(a => a && a.patientId).length;
+    if (toCount >= 15) return alert("目標節數已滿！");
+    state.todaySchedule[toKey].slots[toCount + 1] = moving;
     state.todaySchedule[fromKey].slots[slotIdx] = null;
+    compactTodaySessionSlots(sessNum);
+    compactTodaySessionSlots(toSessNum);
     const logUpd = recordExerciseAudit({
-      sessNum: toSessNum, slotIdx: targetIdx, patientId: moving.patientId, exerciseName: "(換節)",
+      sessNum: toSessNum, slotIdx: toCount + 1, patientId: moving.patientId, exerciseName: "(換節)",
       prevStatus: `第${sessNum}節`, nextStatus: `第${toSessNum}節`, targetMin: "", durationMin: "", note: ""
     });
-    saveState({ [`todaySchedule/${toKey}/slots/${targetIdx}`]: moving, [`todaySchedule/${fromKey}/slots/${slotIdx}`]: null, ...logUpd });
+    saveState({
+      [`todaySchedule/${toKey}/slots`]: state.todaySchedule[toKey].slots,
+      [`todaySchedule/${fromKey}/slots`]: state.todaySchedule[fromKey].slots,
+      ...logUpd
+    });
   };
 
   window.setSlotAwayStatus = (sessNum, isRenal, slotIdx, val) => {
@@ -3732,7 +3788,9 @@
     const updates = { [`docChecklist/${pid}`]: state.docChecklist[pid] };
     if (state.docChecklist[pid] && state.patients[pid]?.status === "new") {
       state.patients[pid].status = "active";
-      updates[`patients/${pid}/status`] = "active";
+      stripFallEduWhenRegular(state.patients[pid]);
+      updates[`patients/${pid}`] = state.patients[pid];
+      updates["todaySchedule"] = state.todaySchedule;
     }
     saveState(updates);
   };
@@ -3830,7 +3888,7 @@
   };
 
   // =========================================================================
-  // 16. FRIDs 附件參考視窗 + 病人編輯彈窗（支援新增此病人自訂運動 + 類別分色選單）
+  // 16. FRIDs 附件參考視窗 + 病人編輯彈窗
   // =========================================================================
   window.openFridReferenceModal = () => {
     const modal = document.getElementById("modal-box");
@@ -4046,7 +4104,7 @@
     const assists = ["Indep", "SBA", "1A", "2A", "不宜行"];
     const aids = ["W/C", "Frame", "Rollator", "Quad", "Stick", "Unaided", "Topro"];
     const extras = ["Gaiter", "綁腳", "AFO"];
-    const pEx = toSafeArray(p.exercises);
+    const pEx = toSafeArray(p.exercises).filter(e => e && !(p.status === "active" && e.includes("預防跌倒教學")));
     const pExtras = toSafeArray(p.aidExtras);
 
     modal.innerHTML = `
@@ -4173,7 +4231,7 @@
 
         <div class="bg-red-50/70 border border-red-200 rounded-xl p-3 space-y-2">
           <div class="flex items-center justify-between flex-wrap gap-2">
-            <span class="font-black text-xs text-red-900">⚠️ Fall Prevention Guideline 跌倒風險評估</span>
+            <span class="font-black text-xs text-red-900">⚠️ Fall Prevention Guideline 跌倒風險評估（僅新症有風險時自動跳出預防跌倒教學）</span>
             <div class="flex items-center gap-2">
               <button type="button" onclick="openFridReferenceModal()" class="text-[11px] bg-white hover:bg-rose-100 text-rose-800 border border-rose-300 font-bold px-2 py-0.5 rounded">📄 FRIDs 參考圖</button>
               <span id="fall-preview-area">${renderFallRiskTriangle(p.fallRiskCount, 26)}</span>
@@ -4195,7 +4253,6 @@
           </div>
         </div>
 
-        <!-- 運動處方庫（按類別分色視覺化 + 病人自訂運動直接新增） -->
         <div class="space-y-2 text-xs bg-fuchsia-50/40 border border-fuchsia-200 rounded-xl p-3">
           <div class="flex flex-wrap items-center justify-between gap-2">
             <label class="font-black text-slate-900">運動 / 電療 / 痛症處方庫（共 6 格，選單已按類別分色）：</label>
@@ -4262,7 +4319,6 @@
       state.exerciseLibrary["自訂"].push({ name: rawName, desc: translateExerciseToGymBoardEnglish(rawName), min: minVal });
     }
 
-    // 同步將目前處方選單值收集並填入空位或最後一格
     const currentList = [0,1,2,3,4,5].map(i => document.getElementById(`edit-ex-${i}`)?.value || "").filter(Boolean);
     if (!currentList.includes(rawName)) {
       if (currentList.length < 6) currentList.push(rawName);
@@ -4338,14 +4394,51 @@
     p.fallRiskCount = newRisk;
     p.notes = document.getElementById("edit-notes").value.trim();
     p.noteQrOnly = Boolean(document.getElementById("edit-note-qr-only")?.checked);
-    p.exercises = [0,1,2,3,4,5].map(i => document.getElementById(`edit-ex-${i}`).value).filter(Boolean);
+    p.exercises = [0,1,2,3,4,5]
+      .map(i => document.getElementById(`edit-ex-${i}`).value)
+      .filter(Boolean)
+      .filter(e => !(p.status === "active" && e.includes("預防跌倒教學")));
 
-    if (prevRisk === 0 && newRisk > 0) p.fallEduCompleted = false;
+    if (prevRisk === 0 && newRisk > 0 && p.status === "new") p.fallEduCompleted = false;
+
+    if (p.status === "active") {
+      stripFallEduWhenRegular(p);
+    } else if (shouldAutoAssignFallEdu(p)) {
+      ["session1", "session2"].forEach(sk => {
+        const slots = state?.todaySchedule?.[sk]?.slots || {};
+        for (let i = 1; i <= 15; i++) {
+          const assign = slots[i];
+          if (assign && assign.patientId === p.id) {
+            const hasFallEx = toSafeArray(assign.exercises).some(e => e && e.name?.includes("預防跌倒教學"));
+            if (!hasFallEx) {
+              const nextList = [
+                {
+                  name: "預防跌倒教學 (Fall Prevention Education)",
+                  note: "", isAutoFallEdu: true, isAdHoc: false,
+                  status: "pending", startedAt: null,
+                  targetMin: getExerciseMeta("預防跌倒教學 (Fall Prevention Education)").min || 15,
+                  durationMin: 0
+                },
+                ...toSafeArray(assign.exercises).filter(e => e && e.name)
+              ].slice(0, 6);
+              while (nextList.length < 6) {
+                nextList.push({
+                  name: "", note: "", isAutoFallEdu: false, isAdHoc: false,
+                  status: "pending", startedAt: null, targetMin: state.settings?.defaultCountdownMin || 15, durationMin: 0
+                });
+              }
+              assign.exercises = nextList;
+            }
+          }
+        }
+      });
+    }
 
     await autoSyncEncryptedVault();
     closeModal();
     saveState({
       [`patients/${pid}`]: p,
+      todaySchedule: state.todaySchedule,
       ...(state.encryptedNameVault ? { encryptedNameVault: state.encryptedNameVault } : {})
     });
   };
