@@ -151,7 +151,7 @@
   // =========================================================================
   // 2. 狀態與視圖變數前置宣告
   // =========================================================================
-  const LOCAL_STATE_KEY = "TWH_DRC_SYSTEM_STATE_V11";
+  const LOCAL_STATE_KEY = "TWH_DRC_SYSTEM_STATE_V12";
   const USB_MAP_STORAGE_KEY = "TWH_DRC_LOCAL_NAME_MAP_V2";
   const SESSION_PWD_KEY = "TWH_DRC_SESSION_MASTER_PWD";
   const SIMPLE_LOCK_SESSION_KEY = "TWH_DRC_SIMPLE_PAGE_UNLOCKED";
@@ -210,7 +210,7 @@
   function getDowFromDateStr(dateStr) {
     const parts = (dateStr || getTodayDateStr()).split("-").map(Number);
     const dt = new Date(parts[0], parts[1] - 1, parts[2]);
-    return dt.getDay(); // 0=日, 1=一 ... 6=六
+    return dt.getDay();
   }
 
   function formatDateWithWeekday(dateStr) {
@@ -235,8 +235,25 @@
   }
 
   // =========================================================================
-  // 3. 運動、電療與痛症控制項目庫 + gym-board 語法翻譯 Logic
+  // 3. 運動、電療與痛症控制項目庫 + 類別色彩視覺化 + gym-board 語法翻譯
   // =========================================================================
+  const CATEGORY_COLOR_MAP = {
+    "系統自動指派": { bg: "bg-rose-50", text: "text-rose-800", border: "border-rose-300", badge: "bg-rose-600 text-white" },
+    "心肺及踏車類": { bg: "bg-sky-50", text: "text-sky-900", border: "border-sky-300", badge: "bg-sky-600 text-white" },
+    "下肢肌力及功能": { bg: "bg-emerald-50", text: "text-emerald-900", border: "border-emerald-300", badge: "bg-emerald-600 text-white" },
+    "上肢肌力及功能": { bg: "bg-indigo-50", text: "text-indigo-900", border: "border-indigo-300", badge: "bg-indigo-600 text-white" },
+    "平衡、協調與感覺": { bg: "bg-amber-50", text: "text-amber-950", border: "border-amber-300", badge: "bg-amber-500 text-slate-950" },
+    "核心、企枱及伸展": { bg: "bg-teal-50", text: "text-teal-950", border: "border-teal-300", badge: "bg-teal-600 text-white" },
+    "步行訓練": { bg: "bg-cyan-50", text: "text-cyan-950", border: "border-cyan-300", badge: "bg-cyan-700 text-white" },
+    "電療儀器": { bg: "bg-purple-50", text: "text-purple-950", border: "border-purple-300", badge: "bg-purple-700 text-white" },
+    "痛症控制": { bg: "bg-orange-50", text: "text-orange-950", border: "border-orange-300", badge: "bg-orange-600 text-white" },
+    "自訂": { bg: "bg-fuchsia-50", text: "text-fuchsia-950", border: "border-fuchsia-300", badge: "bg-fuchsia-700 text-white" }
+  };
+
+  function getCategoryStyle(cat) {
+    return CATEGORY_COLOR_MAP[cat] || { bg: "bg-slate-50", text: "text-slate-900", border: "border-slate-300", badge: "bg-slate-700 text-white" };
+  }
+
   function createDefaultExerciseLibrary() {
     const rawCats = {
       "系統自動指派": [
@@ -457,8 +474,49 @@
     return names;
   }
 
+  function renderColoredExerciseSelectOptions(selectedVal = "") {
+    const lib = (state && state.exerciseLibrary) ? state.exerciseLibrary : createDefaultExerciseLibrary();
+    const catBgCss = {
+      "系統自動指派": "#ffe4e6",
+      "心肺及踏車類": "#e0f2fe",
+      "下肢肌力及功能": "#dcfce7",
+      "上肢肌力及功能": "#e0e7ff",
+      "平衡、協調與感覺": "#fef3c7",
+      "核心、企枱及伸展": "#ccfbf1",
+      "步行訓練": "#cffafe",
+      "電療儀器": "#f3e8ff",
+      "痛症控制": "#ffedd5",
+      "自訂": "#fae8ff"
+    };
+    const catTextCss = {
+      "系統自動指派": "#9f1239",
+      "心肺及踏車類": "#0c4a6e",
+      "下肢肌力及功能": "#14532d",
+      "上肢肌力及功能": "#312e81",
+      "平衡、協調與感覺": "#78350f",
+      "核心、企枱及伸展": "#134e4a",
+      "步行訓練": "#164e63",
+      "電療儀器": "#581c87",
+      "痛症控制": "#7c2d12",
+      "自訂": "#701a75"
+    };
+
+    const optGroups = Object.entries(lib).map(([cat, items]) => {
+      const bg = catBgCss[cat] || "#f8fafc";
+      const fg = catTextCss[cat] || "#0f172a";
+      const opts = toSafeArray(items).map(item => {
+        const n = typeof item === "string" ? item : item.name;
+        if (!n) return "";
+        return `<option value="${n}" style="background-color:${bg};color:${fg};font-weight:700;" ${selectedVal === n ? "selected" : ""}>${n}</option>`;
+      }).join("");
+      return `<optgroup label="■ ${cat}" style="background-color:${bg};color:${fg};">${opts}</optgroup>`;
+    }).join("");
+
+    return `<option value="">-- 無 --</option>${optGroups}`;
+  }
+
   // =========================================================================
-  // 4. 端對端零知識密碼加密引擎 (QR Code 免密碼登入並強制遮罩)
+  // 4. 端對端零知識密碼加密引擎
   // =========================================================================
   const PRE_ENCRYPTED_VAULT = {
     salt: "p/M3tR8sK2x9vL4nQ7wZ1A==",
@@ -619,7 +677,7 @@
   }
 
   // =========================================================================
-  // 5. 去識別化初始資料庫種子 (含 futureSchedules 未來預排 + lockedSchedules 每日鎖定名單)
+  // 5. 去識別化初始資料庫種子
   // =========================================================================
   function createEmptyStageRecords() {
     return {
@@ -860,7 +918,6 @@
     const todayStr = getTodayDateStr();
     if (state.todaySchedule?.date === todayStr) return;
 
-    // 跨日：先確保舊日期有歸檔，再自動載入今日已儲存的「未來名單(待定)」
     if (state.todaySchedule?.date) {
       ensureDailyArchiveSnapshot(state.todaySchedule.date);
     }
@@ -1010,7 +1067,7 @@
         ...(raw?.settings || {}),
         therapists: Array.isArray(raw?.settings?.therapists) ? raw.settings.therapists : base.settings.therapists
       },
-      exerciseLibrary: raw?.exerciseLibrary || base.exerciseLibrary,
+      exerciseLibrary: isPathGuarded("exerciseLibrary") ? (state?.exerciseLibrary || raw?.exerciseLibrary || base.exerciseLibrary) : (raw?.exerciseLibrary || base.exerciseLibrary),
       futureSchedules: normalizedFuture,
       lockedSchedules: normalizedLocked,
       dailyArchives: normalizedArchives,
@@ -1044,7 +1101,7 @@
     if (partialUpdates && typeof partialUpdates === "object") {
       markLocalPathGuard(Object.keys(partialUpdates));
     } else {
-      markLocalPathGuard(["todaySchedule", "futureSchedules", "lockedSchedules", "patients", "settings"]);
+      markLocalPathGuard(["todaySchedule", "futureSchedules", "lockedSchedules", "patients", "settings", "exerciseLibrary"]);
     }
 
     if (useFirebase && db) {
@@ -1903,8 +1960,7 @@
 
   // =========================================================================
   // 11. 助理安排名單 (?view=assistant)：
-  //     分頁 1：今天名單（即時修改 + 鎖定/解鎖確認最終名單）
-  //     分頁 2：未來名單(待定)（日曆選日 + 引用上星期同星期鎖定名單 + 單次選取防重複 + 儲存）
+  //     今天名單使用與「未來名單(待定)」同款分組病人 Pool 展示（自動隱藏已排入者）
   // =========================================================================
   function renderAssistantView() {
     return `
@@ -1942,9 +1998,9 @@
           <div class="bg-teal-50 border border-teal-200 rounded-xl p-3.5 space-y-2">
             <div class="font-black text-sm text-teal-950">一、📋 今天名單（當日使用）</div>
             <ol class="list-decimal pl-4 space-y-1.5 text-slate-800 font-medium">
-              <li>每天系統會自動帶入該日已儲存的「未來名單(待定)」作為今天名單（包括出席第一節或第二節）。</li>
+              <li>上方分組病人 Pool 顯示各組可選病人與其預設上堂星期；點選「+第一節」或「+第二節」即可加入，已加入者會自動從 Pool 消失。</li>
               <li>早上點名後如有臨時調動，可直接按<strong>「換節」</strong>、<strong>「移除」</strong>或點擊空位加入病人。</li>
-              <li>確認無誤後，按右上角<strong>「🔒 鎖定今天名單」</strong>：鎖定後名單不可更改，系統會將此確認為<strong>當天最終名單</strong>（大電視同步顯示「名單已鎖定確認」）。</li>
+              <li>確認無誤後，按右上角<strong>「🔒 鎖定今天名單」</strong>：鎖定後名單不可更改，系統會將此確認為<strong>當天最終名單</strong>。</li>
               <li>如中途仍有突發改動，隨時按<strong>「🔓 解鎖修改」</strong>，修改完成後再按一次「🔒 鎖定今天名單」即可。</li>
             </ol>
           </div>
@@ -1954,8 +2010,7 @@
             <ol class="list-decimal pl-4 space-y-1.5 text-slate-800 font-medium">
               <li>在日曆選擇要預排的未來日期（建議於星期五預排下星期一至五）。</li>
               <li>系統會自動引用<strong>上星期同星期幾的最終鎖定名單</strong>作為初步名單（也可隨時按「🔄 重新引用上星期同星期鎖定名單」）。</li>
-              <li>上方病人選單按組別顯示（優先顯示當天預設上堂組別，並標示每位病人的預設上堂星期）。</li>
-              <li><strong>防重複設計：</strong>每位病人只能被選一次，加入第一節或第二節後會自動從上方病人池消失；移除後才會重新出現。</li>
+              <li>上方病人 Pool 顯示預設上堂星期，每位病人只能被選一次，加入後會自動從 Pool 消失。</li>
               <li>下方可按<strong>常規（淺綠）／評（淺黃）／畢業（淺紅）／New Case（深綠）</strong>作視覺標記，完成後務必按<strong>「💾 儲存預排名單」</strong>保留到當日自動使用。</li>
             </ol>
           </div>
@@ -1970,22 +2025,42 @@
     backdrop.classList.add("flex");
   };
 
-  // 分頁 1：今天名單（即時修改 + 鎖定/解鎖確認最終名單）
+  // 分頁 1：今天名單（採用與未來名單同款分組病人 Pool + 鎖定/解鎖確認最終名單）
   function renderTodayScheduleAssistantTab() {
     const sessKey = adminSelectedSession === 1 ? "session1" : "session2";
     const sessObj = state.todaySchedule?.[sessKey] || { slots: {} };
     const isLocked = Boolean(state.todaySchedule?.isLocked);
     const todayStr = state.todaySchedule?.date || getTodayDateStr();
+    const dow = getDowFromDateStr(todayStr);
     const availablePatients = Object.values(state.patients).filter(p => p.status !== "graduated");
     const confIds = toSafeArray(state.caseConference?.patientIds);
 
-    // 計算今天兩節已排入的病人，避免重複加入
     const assignedTodayIds = new Set();
     ["session1", "session2"].forEach(sk => {
       Object.values(state.todaySchedule?.[sk]?.slots || {}).forEach(a => {
         if (a?.patientId) assignedTodayIds.add(a.patientId);
       });
     });
+
+    const poolCandidates = availablePatients.filter(p => !assignedTodayIds.has(p.id));
+    const todayGroup = poolCandidates.filter(p => !p.isRenal && p.status !== "sub" && toSafeArray(p.days).includes(dow));
+    const otherRegularGroup = poolCandidates.filter(p => !p.isRenal && p.status !== "sub" && !toSafeArray(p.days).includes(dow));
+    const renalGroup = poolCandidates.filter(p => p.isRenal);
+    const subGroup = poolCandidates.filter(p => p.status === "sub");
+
+    const renderTodayPoolChip = (p) => `
+      <div class="inline-flex items-center rounded-xl border-2 border-slate-300 bg-white shadow-sm overflow-hidden">
+        <div class="px-3 py-1.5">
+          <div class="font-black text-base ${getGenderTextClass(p.gender)} leading-tight">${getDisplayName(p)} <span class="text-xs text-slate-500 font-bold">(${p.pt})</span></div>
+          <div class="text-[11px] font-bold text-teal-800">預設上堂：星期${formatPatientDaysLabel(p.days)}</div>
+        </div>
+        ${isLocked
+          ? `<span class="px-2.5 py-2.5 bg-slate-200 text-slate-500 font-black text-xs self-stretch">已鎖定</span>`
+          : `<button type="button" onclick="quickAddPatientToTodaySession(1, '${p.id}')" class="px-2.5 py-2.5 bg-sky-600 hover:bg-sky-700 text-white font-black text-xs self-stretch">+第一節</button>
+             <button type="button" onclick="quickAddPatientToTodaySession(2, '${p.id}')" class="px-2.5 py-2.5 bg-amber-500 hover:bg-amber-600 text-slate-950 font-black text-xs self-stretch">+第二節</button>`
+        }
+      </div>
+    `;
 
     return `
       <div class="space-y-4">
@@ -2008,10 +2083,43 @@
           </button>
         </div>
 
+        <!-- 與未來名單同款：分組病人 Pool（顯示預設上堂星期，已選取者自動從 Pool 消失） -->
+        <div class="bg-white rounded-xl p-4 shadow-sm border-2 border-teal-200 space-y-3">
+          <div class="flex flex-wrap items-center justify-between gap-2 border-b pb-2">
+            <h3 class="font-black text-base text-teal-950">👆 今天可選病人 Pool（每位病人只可選一次，加入後自動從下方消失）</h3>
+            <span class="text-xs font-bold text-slate-500">已排入今天兩節：${assignedTodayIds.size} 人</span>
+          </div>
+
+          <div class="space-y-1.5">
+            <div class="text-sm font-black text-teal-800">1. 今天預設上堂組別（剩餘未選 ${todayGroup.length} 人）：</div>
+            <div class="flex flex-wrap gap-2">
+              ${todayGroup.map(renderTodayPoolChip).join("") || `<span class="text-xs text-slate-400">此組別已全數排入或無待選病人</span>`}
+            </div>
+          </div>
+
+          <details class="bg-slate-50 rounded-xl p-2.5 border border-slate-200">
+            <summary class="cursor-pointer font-black text-xs text-slate-700">展開其他組別（均顯示預設上堂星期）：腎科 (${renalGroup.length}) · 替假 (${subGroup.length}) · 其他日子常規 (${otherRegularGroup.length})</summary>
+            <div class="mt-3 space-y-3">
+              <div>
+                <div class="text-xs font-black text-purple-900 mb-1">2. 腎科組別：</div>
+                <div class="flex flex-wrap gap-2">${renalGroup.map(renderTodayPoolChip).join("") || `<span class="text-xs text-slate-400">無</span>`}</div>
+              </div>
+              <div>
+                <div class="text-xs font-black text-indigo-900 mb-1">3. 替假組別：</div>
+                <div class="flex flex-wrap gap-2">${subGroup.map(renderTodayPoolChip).join("") || `<span class="text-xs text-slate-400">無</span>`}</div>
+              </div>
+              <div>
+                <div class="text-xs font-black text-slate-700 mb-1">4. 其他日子常規組別：</div>
+                <div class="flex flex-wrap gap-2">${otherRegularGroup.map(renderTodayPoolChip).join("") || `<span class="text-xs text-slate-400">無</span>`}</div>
+              </div>
+            </div>
+          </details>
+        </div>
+
         <div class="grid grid-cols-1 lg:grid-cols-3 gap-4">
           <div class="lg:col-span-2 bg-white rounded-xl p-4 shadow-sm space-y-3">
             <div class="flex items-center justify-between flex-wrap gap-2">
-              <h3 class="font-black text-base">當天出席名單與節數 (${assignedTodayIds.size} 人已排入)</h3>
+              <h3 class="font-black text-base">當天出席名單與節數</h3>
               <div class="flex gap-1.5">
                 <button onclick="setAdminSession(1)" class="px-3.5 py-1.5 rounded-lg text-xs font-black ${adminSelectedSession === 1 ? 'bg-sky-600 text-white' : 'bg-slate-200'}">第一節 (09:30-10:40)</button>
                 <button onclick="setAdminSession(2)" class="px-3.5 py-1.5 rounded-lg text-xs font-black ${adminSelectedSession === 2 ? 'bg-amber-500 text-slate-950' : 'bg-slate-200'}">第二節 (10:50-11:50)</button>
@@ -2025,11 +2133,7 @@
                   <div class="py-2 flex flex-wrap items-center justify-between gap-2">
                     <div class="flex items-center gap-2 flex-wrap">
                       <span class="font-black px-2 py-0.5 rounded text-xs ${adminSelectedSession === 1 ? 'bg-sky-100 text-sky-800' : 'bg-amber-100 text-amber-800'}">${String(i).padStart(2, "0")}</span>
-                      ${p ? `<span class="font-bold ${getGenderTextClass(p.gender)}">${getDisplayName(p)}</span>${renderInlineMobilityBadge(p)}` : (
-                        isLocked
-                          ? `<span class="text-xs text-slate-400">空置（已鎖定）</span>`
-                          : `<button onclick="openCategorizedPatientPicker('today', ${adminSelectedSession}, ${i}, false)" class="border rounded px-2.5 py-1 text-xs bg-slate-50 hover:bg-teal-50 font-bold">+ 加入病人（自動隱藏已排入者）</button>`
-                      )}
+                      ${p ? `<span class="font-bold ${getGenderTextClass(p.gender)}">${getDisplayName(p)}</span>${renderInlineMobilityBadge(p)}` : `<span class="text-xs text-slate-400">空置（可從上方 Pool 點選加入）</span>`}
                     </div>
                     ${(p && !isLocked) ? `
                       <div class="flex items-center gap-1.5">
@@ -2081,6 +2185,32 @@
     `;
   }
 
+  window.quickAddPatientToTodaySession = (sessNum, pid) => {
+    if (state.todaySchedule?.isLocked) return alert("🔒 今天名單已鎖定，請先解鎖再修改。");
+    const p = state.patients[pid];
+    if (!p) return;
+    const exists = ["session1", "session2"].some(sk =>
+      Object.values(state.todaySchedule?.[sk]?.slots || {}).some(a => a && a.patientId === pid)
+    );
+    if (exists) return alert("此病人已在今天名單中！");
+
+    const sessKey = sessNum === 1 ? "session1" : "session2";
+    if (!state.todaySchedule[sessKey]) state.todaySchedule[sessKey] = { slots: {}, renal: {} };
+    let targetSlot = null;
+    for (let i = 1; i <= 15; i++) {
+      if (!state.todaySchedule[sessKey].slots[i]) { targetSlot = i; break; }
+    }
+    if (!targetSlot) return alert(`第 ${sessNum} 節已滿 15 人！`);
+
+    const assign = createSlotAssignment(p, state.settings?.defaultCountdownMin || 15);
+    state.todaySchedule[sessKey].slots[targetSlot] = assign;
+    const logUpd = recordExerciseAudit({
+      sessNum, slotIdx: targetSlot, patientId: p.id, exerciseName: "(排入今天名單)",
+      prevStatus: "empty", nextStatus: "assigned", targetMin: "", durationMin: "", note: ""
+    });
+    saveState({ [`todaySchedule/${sessKey}/slots/${targetSlot}`]: assign, ...logUpd });
+  };
+
   window.toggleLockTodaySchedule = () => {
     const todayStr = state.todaySchedule?.date || getTodayDateStr();
     const nextLocked = !Boolean(state.todaySchedule?.isLocked);
@@ -2116,7 +2246,6 @@
     }
   };
 
-  // 建立或取得指定未來日期的初步預排（優先引用上星期同星期幾的最終鎖定名單）
   function getOrSeedFuturePlanForDate(dateStr) {
     if (!state.futureSchedules) state.futureSchedules = {};
     if (state.futureSchedules[dateStr]) {
@@ -2146,7 +2275,6 @@
       return state.futureSchedules[dateStr];
     }
 
-    // 若上星期該日未有鎖定紀錄，依預設上堂星期建立初步草稿
     const dow = getDowFromDateStr(dateStr);
     const cands = Object.values(state.patients || {}).filter(p => (p.status === "active" || p.status === "new") && toSafeArray(p.days).includes(dow));
     const half = Math.ceil(cands.length / 2);
@@ -2161,7 +2289,6 @@
     return state.futureSchedules[dateStr];
   }
 
-  // 分頁 2：未來名單(待定)
   function renderFutureScheduleTab() {
     const targetDate = futureTargetDate || getTomorrowDateStr();
     const dow = getDowFromDateStr(targetDate);
@@ -2171,7 +2298,6 @@
     const s1Rows = toSafeArray(plan.session1);
     const s2Rows = toSafeArray(plan.session2);
 
-    // 收集此日期兩節已被選取的病人 ID（每個病人只可被選擇一次，選了即從上方病人池消失）
     const selectedIds = new Set();
     [...s1Rows, ...s2Rows].forEach(r => {
       if (r && r.patientId) selectedIds.add(r.patientId);
@@ -2197,12 +2323,10 @@
       </div>
     `;
 
-    // 未來 7 天快捷日期按鈕
     const quickDates = Array.from({ length: 7 }, (_, i) => shiftDateStr(getTodayDateStr(), i + 1));
 
     return `
       <div class="space-y-4">
-        <!-- 日期日曆選擇與儲存控制列 -->
         <div class="bg-white rounded-xl p-4 shadow-sm border-2 border-amber-300 space-y-3">
           <div class="flex flex-wrap items-center justify-between gap-3">
             <div class="flex items-center gap-3 flex-wrap">
@@ -2232,7 +2356,6 @@
           <div class="text-xs text-slate-500">ℹ️ ${plan.sourceHint || ""}</div>
         </div>
 
-        <!-- 上方：分組病人池（顯示預設上堂星期，已選取者自動從病人池消失） -->
         <div class="bg-white rounded-xl p-4 shadow-sm border-2 border-teal-200 space-y-3">
           <div class="flex flex-wrap items-center justify-between gap-2 border-b pb-2">
             <div>
@@ -2275,7 +2398,6 @@
           </details>
         </div>
 
-        <!-- 下方：第一節 / 第二節預排名單 -->
         <div class="grid grid-cols-1 lg:grid-cols-2 gap-4">
           ${renderFutureSessionList(targetDate, 1, "第一節 (09:30 - 10:40)", s1Rows)}
           ${renderFutureSessionList(targetDate, 2, "第二節 (10:50 - 11:50)", s2Rows)}
@@ -2383,7 +2505,6 @@
 
   window.addPatientToFuturePlan = (targetDate, sessNum, pid) => {
     const plan = getOrSeedFuturePlanForDate(targetDate);
-    // 雙重檢查該日是否已存在此病人
     const exists = [...toSafeArray(plan.session1), ...toSafeArray(plan.session2)].some(r => r && r.patientId === pid);
     if (exists) return alert("此病人已在當天預排名單中！");
 
@@ -2478,7 +2599,6 @@
     plan.savedAt = Date.now();
     const updates = { [`futureSchedules/${targetDate}`]: plan };
 
-    // 若所選日期正好是今天，且今天名單尚未鎖定，詢問是否立即更新到今天名單
     if (targetDate === state.todaySchedule?.date && !state.todaySchedule?.isLocked) {
       if (confirm(`【${formatDateWithWeekday(targetDate)}】正是今天，是否同時將此預排名單更新至「今天名單」？`)) {
         state.todaySchedule.session1 = buildSlotsFromPlanRows(plan.session1);
@@ -2491,7 +2611,6 @@
     alert(`💾 已儲存【${formatDateWithWeekday(targetDate)}】預排名單！系統將於該日自動套用為當天名單。`);
   };
 
-  // 今天名單加入病人彈窗（自動過濾今天已排入的病人，防止重複）
   window.openCategorizedPatientPicker = (targetMode, arg1, arg2, arg3) => {
     if (state.todaySchedule?.isLocked) {
       return alert("🔒 今天名單已鎖定，請先按「🔓 解鎖修改」再進行更改。");
@@ -2945,9 +3064,10 @@
               <div class="bg-teal-50 border border-teal-200 rounded-xl p-3 space-y-1.5">
                 <div class="text-xs font-black text-teal-900">🔄 治療師處方庫（共 ${pExList.length} 項，點選替換）：</div>
                 <div class="flex flex-wrap gap-1.5">
-                  ${pExList.map(pe => `
-                    <button onclick="quickSwapInExercise(${qrSession}, ${qrSlot}, '${String(pe).replace(/'/g, "\\'")}', false)" class="text-xs bg-white border border-teal-300 hover:bg-teal-600 hover:text-white font-bold px-2.5 py-1 rounded-lg transition">+ ${pe}</button>
-                  `).join("")}
+                  ${pExList.map(pe => {
+                    const cStyle = getCategoryStyle(getExerciseMeta(pe).category);
+                    return `<button onclick="quickSwapInExercise(${qrSession}, ${qrSlot}, '${String(pe).replace(/'/g, "\\'")}', false)" class="text-xs ${cStyle.bg} ${cStyle.text} border ${cStyle.border} hover:brightness-95 font-bold px-2.5 py-1 rounded-lg transition">+ ${pe}</button>`;
+                  }).join("")}
                 </div>
               </div>
             ` : ""}
@@ -2955,8 +3075,7 @@
             <div class="bg-slate-100 border border-slate-300 rounded-xl p-3 space-y-2">
               <div class="text-xs font-black text-slate-800">➕ 進行處方以外運動（點選或手動輸入）：</div>
               <select id="qr-adhoc-select" onchange="if(this.value) document.getElementById('qr-adhoc-input').value=this.value" class="w-full border rounded-lg px-2 py-1.5 text-xs bg-white">
-                <option value="">-- 從完整運動庫選擇 --</option>
-                ${allEx.map(ex => `<option value="${ex}">${ex}</option>`).join("")}
+                ${renderColoredExerciseSelectOptions("")}
               </select>
               <div class="flex gap-1.5">
                 <input id="qr-adhoc-input" type="text" placeholder="或直接手動輸入運動名稱..." class="flex-1 border rounded-lg px-2.5 py-1.5 text-xs bg-white" />
@@ -2971,6 +3090,7 @@
 
   // =========================================================================
   // 14. 視圖 5：系統設定頁 (?view=settings)
+  //     支援：修改已加運動字眼、上下更換排位、新增運動、治療師名單與自動備份(年/月/日)
   // =========================================================================
   function renderSettingsView() {
     const defaultMin = state.settings?.defaultCountdownMin || 15;
@@ -3050,7 +3170,7 @@
 
         <div class="bg-white rounded-xl p-4 shadow-sm space-y-3 no-print">
           <div class="flex flex-wrap items-center justify-between gap-2">
-            <h3 class="font-black text-base text-slate-900">🏋️ 運動、電療與痛症項目庫管理</h3>
+            <h3 class="font-black text-base text-slate-900">🏋️ 運動、電療與痛症項目庫管理（可改字眼及上下更換排位）</h3>
             <div class="flex gap-1.5 text-xs">
               <button onclick="setAllLibCollapsed(false)" class="bg-slate-100 hover:bg-slate-200 px-2.5 py-1 rounded font-bold">▼ 全部展開</button>
               <button onclick="setAllLibCollapsed(true)" class="bg-slate-100 hover:bg-slate-200 px-2.5 py-1 rounded font-bold">▶ 全部收合</button>
@@ -3067,14 +3187,18 @@
             <button onclick="settingsAddExercise()" class="md:col-span-2 bg-teal-600 hover:bg-teal-700 text-white font-bold px-3 py-1.5 rounded-lg">+ 新增</button>
           </div>
 
-          <div class="space-y-2.5 max-h-[420px] overflow-y-auto pr-1">
+          <div class="space-y-2.5 max-h-[480px] overflow-y-auto pr-1">
             ${categories.map(cat => {
               const items = toSafeArray(state.exerciseLibrary[cat]);
               const isCollapsed = Boolean(libCollapsedState[cat]);
+              const cStyle = getCategoryStyle(cat);
               return `
-                <div class="border border-slate-200 rounded-xl overflow-hidden">
-                  <div onclick="toggleLibCategory('${cat}')" class="bg-slate-100 px-3 py-2 flex items-center justify-between cursor-pointer hover:bg-slate-200/70">
-                    <span class="font-black text-xs text-slate-800">${isCollapsed ? '▶' : '▼'} 組別：${cat}</span>
+                <div class="border ${cStyle.border} rounded-xl overflow-hidden">
+                  <div onclick="toggleLibCategory('${cat}')" class="${cStyle.bg} px-3 py-2 flex items-center justify-between cursor-pointer hover:brightness-95">
+                    <span class="font-black text-xs ${cStyle.text} flex items-center gap-2">
+                      <span>${isCollapsed ? '▶' : '▼'}</span>
+                      <span class="px-2 py-0.5 rounded text-[11px] ${cStyle.badge}">${cat}</span>
+                    </span>
                     <span class="text-[11px] font-bold bg-white border px-2 py-0.5 rounded">${items.length} 項</span>
                   </div>
                   ${isCollapsed ? "" : `
@@ -3083,12 +3207,17 @@
                         const obj = typeof item === "string" ? { name: item, desc: translateExerciseToGymBoardEnglish(item), min: defaultMin } : item;
                         return `
                           <div class="px-3 py-1.5 flex flex-wrap items-center justify-between gap-2">
-                            <div class="flex items-center gap-2 flex-1 min-w-[240px]">
-                              <span class="font-bold text-slate-900 w-36 truncate">${obj.name}</span>
-                              <span class="font-mono text-[11px] text-slate-400">(${obj.min || defaultMin}m)</span>
-                              <input value="${obj.desc || ""}" onchange="updateLibItemDesc('${cat}', ${iIdx}, this.value)" class="border rounded px-2 py-0.5 flex-1 text-xs text-slate-700" placeholder="英文 Documentation 描述..." />
+                            <div class="flex items-center gap-2 flex-1 min-w-[260px] flex-wrap">
+                              <span class="font-mono text-[11px] text-slate-400 w-6">#${iIdx + 1}</span>
+                              <input value="${obj.name}" onchange="updateLibItemName('${cat}', ${iIdx}, this.value)" class="border border-slate-300 rounded px-2 py-0.5 w-40 font-bold text-slate-900" title="修改運動字眼" />
+                              <input type="number" min="1" max="120" value="${obj.min || defaultMin}" onchange="updateLibItemMin('${cat}', ${iIdx}, this.value)" class="border rounded px-1.5 py-0.5 w-14 font-mono text-center text-xs" title="預設分鐘" />
+                              <input value="${obj.desc || ""}" onchange="updateLibItemDesc('${cat}', ${iIdx}, this.value)" class="border rounded px-2 py-0.5 flex-1 min-w-[160px] text-xs text-slate-700" placeholder="英文 Documentation 描述..." />
                             </div>
-                            <button onclick="settingsDeleteExercise('${cat}', ${iIdx})" class="bg-rose-50 hover:bg-rose-600 text-rose-700 hover:text-white border border-rose-200 font-bold px-2 py-0.5 rounded transition">刪除</button>
+                            <div class="flex items-center gap-1">
+                              <button type="button" onclick="moveLibItem('${cat}', ${iIdx}, -1)" ${iIdx === 0 ? "disabled" : ""} class="px-2 py-0.5 rounded border font-bold ${iIdx === 0 ? 'bg-slate-100 text-slate-300 cursor-not-allowed' : 'bg-slate-100 hover:bg-slate-200 text-slate-800'}" title="向上移位">↑</button>
+                              <button type="button" onclick="moveLibItem('${cat}', ${iIdx}, 1)" ${iIdx === items.length - 1 ? "disabled" : ""} class="px-2 py-0.5 rounded border font-bold ${iIdx === items.length - 1 ? 'bg-slate-100 text-slate-300 cursor-not-allowed' : 'bg-slate-100 hover:bg-slate-200 text-slate-800'}" title="向下移位">↓</button>
+                              <button type="button" onclick="settingsDeleteExercise('${cat}', ${iIdx})" class="bg-rose-50 hover:bg-rose-600 text-rose-700 hover:text-white border border-rose-200 font-bold px-2 py-0.5 rounded transition">刪除</button>
+                            </div>
                           </div>
                         `;
                       }).join("")}
@@ -3145,17 +3274,54 @@
 
   window.toggleLibCategory = (cat) => { libCollapsedState[cat] = !libCollapsedState[cat]; render(); };
   window.setAllLibCollapsed = (val) => { Object.keys(state.exerciseLibrary || {}).forEach(c => { libCollapsedState[c] = val; }); render(); };
-  window.updateLibItemDesc = (cat, idx, newDesc) => {
+
+  function ensureLibObject(cat, idx) {
     const arr = toSafeArray(state.exerciseLibrary[cat]);
     const item = arr[idx];
-    if (!item) return;
+    if (!item) return null;
     if (typeof item === "string") {
-      arr[idx] = { name: item, desc: newDesc || translateExerciseToGymBoardEnglish(item), min: state.settings?.defaultCountdownMin || 15 };
-    } else {
-      item.desc = newDesc || translateExerciseToGymBoardEnglish(item.name);
+      arr[idx] = { name: item, desc: translateExerciseToGymBoardEnglish(item), min: state.settings?.defaultCountdownMin || 15 };
     }
     state.exerciseLibrary[cat] = arr;
-    saveState({ [`exerciseLibrary/${cat}/${idx}`]: arr[idx] });
+    return arr[idx];
+  }
+
+  window.updateLibItemName = (cat, idx, newName) => {
+    const trimmed = (newName || "").trim();
+    if (!trimmed) return;
+    const obj = ensureLibObject(cat, idx);
+    if (!obj) return;
+    const oldName = obj.name;
+    obj.name = trimmed;
+    if (!obj.desc || obj.desc === translateExerciseToGymBoardEnglish(oldName)) {
+      obj.desc = translateExerciseToGymBoardEnglish(trimmed);
+    }
+    saveState({ [`exerciseLibrary/${cat}`]: state.exerciseLibrary[cat] });
+  };
+
+  window.updateLibItemMin = (cat, idx, newMin) => {
+    const obj = ensureLibObject(cat, idx);
+    if (!obj) return;
+    obj.min = Math.max(1, parseInt(newMin || "15", 10));
+    saveState({ [`exerciseLibrary/${cat}`]: state.exerciseLibrary[cat] });
+  };
+
+  window.updateLibItemDesc = (cat, idx, newDesc) => {
+    const obj = ensureLibObject(cat, idx);
+    if (!obj) return;
+    obj.desc = newDesc || translateExerciseToGymBoardEnglish(obj.name);
+    saveState({ [`exerciseLibrary/${cat}`]: state.exerciseLibrary[cat] });
+  };
+
+  window.moveLibItem = (cat, idx, delta) => {
+    const arr = toSafeArray(state.exerciseLibrary[cat]);
+    const targetIdx = idx + delta;
+    if (targetIdx < 0 || targetIdx >= arr.length) return;
+    const temp = arr[idx];
+    arr[idx] = arr[targetIdx];
+    arr[targetIdx] = temp;
+    state.exerciseLibrary[cat] = arr;
+    saveState({ [`exerciseLibrary/${cat}`]: arr });
   };
 
   function hydrateQrCodes() {
@@ -3664,7 +3830,7 @@
   };
 
   // =========================================================================
-  // 16. FRIDs 附件參考視窗 + 病人編輯彈窗
+  // 16. FRIDs 附件參考視窗 + 病人編輯彈窗（支援新增此病人自訂運動 + 類別分色選單）
   // =========================================================================
   window.openFridReferenceModal = () => {
     const modal = document.getElementById("modal-box");
@@ -3874,7 +4040,6 @@
     if (!p) return;
     const isUnlocked = Boolean(sessionStorage.getItem(SESSION_PWD_KEY));
     const currentFullName = localNameMap[p.id] || "";
-    const allEx = getAllExerciseOptions();
     const modal = document.getElementById("modal-box");
     const backdrop = document.getElementById("modal-backdrop");
 
@@ -4030,18 +4195,29 @@
           </div>
         </div>
 
-        <div class="space-y-2 text-xs">
-          <label class="font-black block">運動 / 電療 / 痛症處方庫（共 6 格）：</label>
+        <!-- 運動處方庫（按類別分色視覺化 + 病人自訂運動直接新增） -->
+        <div class="space-y-2 text-xs bg-fuchsia-50/40 border border-fuchsia-200 rounded-xl p-3">
+          <div class="flex flex-wrap items-center justify-between gap-2">
+            <label class="font-black text-slate-900">運動 / 電療 / 痛症處方庫（共 6 格，選單已按類別分色）：</label>
+            <div class="flex flex-wrap items-center gap-1.5">
+              <input id="patient-custom-ex-name" type="text" placeholder="輸入此病人自訂運動..." class="border border-fuchsia-300 rounded px-2.5 py-1 bg-white font-bold" />
+              <input id="patient-custom-ex-min" type="number" min="1" max="120" value="${state.settings?.defaultCountdownMin || 15}" class="border rounded px-1.5 py-1 w-14 font-mono text-center bg-white" />
+              <button type="button" onclick="addCustomExerciseForPatient('${p.id}')" class="bg-fuchsia-700 hover:bg-fuchsia-800 text-white font-black px-2.5 py-1 rounded">+ 加自訂運動</button>
+            </div>
+          </div>
           <div class="grid grid-cols-2 sm:grid-cols-3 gap-2">
-            ${[0,1,2,3,4,5].map(i => `
-              <div>
-                <span class="text-[10px] font-bold text-slate-500">處方 ${i + 1}</span>
-                <select id="edit-ex-${i}" class="w-full border rounded px-2 py-1.5 bg-white">
-                  <option value="">-- 無 --</option>
-                  ${allEx.map(ex => `<option value="${ex}" ${(pEx[i] === ex) ? "selected" : ""}>${ex}</option>`).join("")}
-                </select>
-              </div>
-            `).join("")}
+            ${[0,1,2,3,4,5].map(i => {
+              const curVal = pEx[i] || "";
+              const cStyle = curVal ? getCategoryStyle(getExerciseMeta(curVal).category) : { bg: "bg-white", text: "text-slate-800", border: "border-slate-300" };
+              return `
+                <div>
+                  <span class="text-[10px] font-bold text-slate-500">處方 ${i + 1}</span>
+                  <select id="edit-ex-${i}" onchange="restylePrescriptionSelect(this)" class="w-full border rounded px-2 py-1.5 font-bold ${cStyle.bg} ${cStyle.text} ${cStyle.border}">
+                    ${renderColoredExerciseSelectOptions(curVal)}
+                  </select>
+                </div>
+              `;
+            }).join("")}
           </div>
         </div>
 
@@ -4064,6 +4240,41 @@
     `;
     backdrop.classList.remove("hidden");
     backdrop.classList.add("flex");
+  };
+
+  window.restylePrescriptionSelect = (selEl) => {
+    if (!selEl) return;
+    const val = selEl.value;
+    const cStyle = val ? getCategoryStyle(getExerciseMeta(val).category) : { bg: "bg-white", text: "text-slate-800", border: "border-slate-300" };
+    selEl.className = `w-full border rounded px-2 py-1.5 font-bold ${cStyle.bg} ${cStyle.text} ${cStyle.border}`;
+  };
+
+  window.addCustomExerciseForPatient = (pid) => {
+    const p = state.patients[pid];
+    if (!p) return;
+    const rawName = (document.getElementById("patient-custom-ex-name")?.value || "").trim();
+    const minVal = Math.max(1, parseInt(document.getElementById("patient-custom-ex-min")?.value || "15", 10));
+    if (!rawName) return alert("請先輸入自訂運動名稱！");
+
+    if (!state.exerciseLibrary["自訂"]) state.exerciseLibrary["自訂"] = [];
+    const existsInCustom = toSafeArray(state.exerciseLibrary["自訂"]).some(item => (typeof item === "string" ? item : item.name) === rawName);
+    if (!existsInCustom) {
+      state.exerciseLibrary["自訂"].push({ name: rawName, desc: translateExerciseToGymBoardEnglish(rawName), min: minVal });
+    }
+
+    // 同步將目前處方選單值收集並填入空位或最後一格
+    const currentList = [0,1,2,3,4,5].map(i => document.getElementById(`edit-ex-${i}`)?.value || "").filter(Boolean);
+    if (!currentList.includes(rawName)) {
+      if (currentList.length < 6) currentList.push(rawName);
+      else currentList[5] = rawName;
+    }
+    p.exercises = currentList;
+
+    saveState({
+      "exerciseLibrary/自訂": state.exerciseLibrary["自訂"],
+      [`patients/${pid}/exercises`]: p.exercises
+    });
+    openPatientEditModal(pid);
   };
 
   window.selectEditSide = (val) => {
