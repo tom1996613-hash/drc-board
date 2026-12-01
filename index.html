@@ -68,6 +68,7 @@
     <button onclick="switchView('tv')" id="nav-tv" class="px-3 py-1.5 rounded bg-slate-700 hover:bg-teal-600 transition font-medium">📺 大電視看板</button>
     <button onclick="switchView('admin')" id="nav-admin" class="px-3 py-1.5 rounded bg-slate-700 hover:bg-teal-600 transition font-medium">🩺 治療師主控</button>
     <button onclick="switchView('assistant')" id="nav-assistant" class="px-3 py-1.5 rounded bg-slate-700 hover:bg-teal-600 transition font-medium">📋 助理安排名單</button>
+    <button onclick="switchView('conference_grad')" id="nav-conference_grad" class="px-3 py-1.5 rounded bg-slate-700 hover:bg-teal-600 transition font-medium">📅 開會 & 畢業排程</button>
     <button onclick="switchView('settings')" id="nav-settings" class="px-3 py-1.5 rounded bg-slate-700 hover:bg-teal-600 transition font-medium">⚙️ 系統設定</button>
   </div>
 </header>
@@ -154,7 +155,7 @@
   // =========================================================================
   // 2. 狀態與視圖變數前置宣告
   // =========================================================================
-  const LOCAL_STATE_KEY = "TWH_DRC_SYSTEM_STATE_V15";
+  const LOCAL_STATE_KEY = "TWH_DRC_SYSTEM_STATE_V16";
   const USB_MAP_STORAGE_KEY = "TWH_DRC_LOCAL_NAME_MAP_V2";
   const SESSION_PWD_KEY = "TWH_DRC_SESSION_MASTER_PWD";
   const SIMPLE_LOCK_SESSION_KEY = "TWH_DRC_SIMPLE_PAGE_UNLOCKED";
@@ -702,7 +703,7 @@
   }
 
   // =========================================================================
-  // 5. 去識別化初始資料庫種子 (每日預設未到場、含步行距離紀錄與 Apps Script Email 設定)
+  // 5. 去識別化初始資料庫種子
   // =========================================================================
   function createEmptyStageRecords() {
     return {
@@ -827,6 +828,9 @@
         finalDate: "",
         reviewDone: false,
         finalDone: false,
+        graduatedDate: "",
+        graduatedNote: "",
+        conferenceNote: "",
         exercises: cleanEx,
         notes,
         noteQrOnly: Boolean(noteQrOnly),
@@ -891,7 +895,7 @@
           session2: s2
         }
       },
-      caseConference: { meetingDate: "", patientIds: [] },
+      caseConference: { meetingDate: "", patientIds: [], notesByPatient: {} },
       docChecklist: {}
     };
   }
@@ -907,12 +911,12 @@
 
     return {
       patientId: patient.id,
-      attendanceStatus: "unarrived", // 每日開始預設為「未在場」
+      attendanceStatus: "unarrived",
       awayStatus: "",
       preBp: "",
       postBp: "",
       exerciseNote: "",
-      walkDistances: [], // 多次填寫步行距離 [{ meters, timeText }]
+      walkDistances: [],
       exercises: baseEx.map((name) => {
         const meta = getExerciseMeta(name);
         return {
@@ -950,7 +954,6 @@
     });
   }
 
-  // 當病人處方更新時，回寫至當日排程；若該變更運動已有進度(active/done)，先提示確認
   function applyPrescriptionUpdateToTodaySchedule(patient) {
     if (!patient || !state?.todaySchedule) return;
     const defaultMin = state.settings?.defaultCountdownMin || 15;
@@ -1013,6 +1016,18 @@
       compacted[i] = ordered[i - 1] || null;
     }
     state.todaySchedule[sessKey].slots = compacted;
+  }
+
+  // 未來排程自動向上補位（緊湊排列）
+  function compactFuturePlanSession(targetDate, sessNum) {
+    const plan = state.futureSchedules?.[targetDate];
+    if (!plan) return;
+    const sk = sessNum === 1 ? "session1" : "session2";
+    const valid = toSafeArray(plan[sk]).filter(r => r && r.patientId);
+    plan[sk] = valid.slice(0, 15).map((r, idx) => ({
+      ...r,
+      slot: idx + 1
+    }));
   }
 
   function markTodayManuallyEdited() {
@@ -1145,8 +1160,8 @@
         lastManualEditAt: fv?.lastManualEditAt || 0,
         savedAt: fv?.savedAt || 0,
         sourceHint: fv?.sourceHint || "",
-        session1: toSafeArray(fv?.session1),
-        session2: toSafeArray(fv?.session2)
+        session1: toSafeArray(fv?.session1).filter(r => r && r.patientId),
+        session2: toSafeArray(fv?.session2).filter(r => r && r.patientId)
       };
     });
 
@@ -1229,7 +1244,8 @@
       docChecklist: raw?.docChecklist || {},
       caseConference: {
         meetingDate: raw?.caseConference?.meetingDate || "",
-        patientIds: Array.isArray(raw?.caseConference?.patientIds) ? raw.caseConference.patientIds : []
+        patientIds: Array.isArray(raw?.caseConference?.patientIds) ? raw.caseConference.patientIds : [],
+        notesByPatient: raw?.caseConference?.notesByPatient || {}
       }
     };
 
@@ -1257,7 +1273,7 @@
     if (partialUpdates && typeof partialUpdates === "object") {
       markLocalPathGuard(Object.keys(partialUpdates));
     } else {
-      markLocalPathGuard(["todaySchedule", "futureSchedules", "lockedSchedules", "patients", "settings", "exerciseLibrary"]);
+      markLocalPathGuard(["todaySchedule", "futureSchedules", "lockedSchedules", "patients", "settings", "exerciseLibrary", "caseConference"]);
     }
 
     if (useFirebase && db) {
@@ -1579,7 +1595,7 @@
   function updateNavHighlight() {
     const navEl = document.getElementById("top-nav");
     if (navEl) navEl.style.display = isTvPopup ? "none" : "flex";
-    ["tv", "admin", "assistant", "settings"].forEach(v => {
+    ["tv", "admin", "assistant", "conference_grad", "settings"].forEach(v => {
       const btn = document.getElementById("nav-" + v);
       if (btn) {
         btn.className = (currentView === v)
@@ -1590,7 +1606,7 @@
   }
 
   // =========================================================================
-  // 9. 視圖 1：大電視看板 (?view=tv) - 50" UHD 強化版 + 未到透明/遲到「遲」/請假「假」/步行標示
+  // 9. 視圖 1：大電視看板 (?view=tv)
   // =========================================================================
   function renderTvView() {
     const activeSess = state.settings?.activeTvSession || 1;
@@ -1740,7 +1756,7 @@
   };
 
   // =========================================================================
-  // 10. 視圖 2：治療師主控台 (?view=admin) - 含一鍵連 QR、未到/遲到/請假、步行距離
+  // 10. 視圖 2：治療師主控台 (?view=admin)
   // =========================================================================
   function renderAdminView() {
     const showPt = state.settings?.showPtOnTv !== false;
@@ -1756,7 +1772,7 @@
             <button onclick="setAdminTab('records')" class="px-3.5 py-2 rounded-lg font-bold text-sm ${adminTab === 'records' ? 'bg-teal-600 text-white' : 'bg-white text-slate-700'}">📚 運動記錄</button>
             <button onclick="setAdminTab('patients')" class="px-3.5 py-2 rounded-lg font-bold text-sm ${adminTab === 'patients' ? 'bg-teal-600 text-white' : 'bg-white text-slate-700'}">👥 病人總庫</button>
             <button onclick="setAdminTab('checklist')" class="px-3.5 py-2 rounded-lg font-bold text-sm ${adminTab === 'checklist' ? 'bg-teal-600 text-white' : 'bg-white text-slate-700'}">✅ 收工 Documentation & Email</button>
-            <button onclick="setAdminTab('graduated')" class="px-3.5 py-2 rounded-lg font-bold text-sm ${adminTab === 'graduated' ? 'bg-teal-600 text-white' : 'bg-white text-slate-700'}">🎓 畢業生檔案庫</button>
+            <button onclick="switchView('conference_grad')" class="px-3.5 py-2 rounded-lg font-bold text-sm bg-indigo-100 hover:bg-indigo-200 text-indigo-950 border border-indigo-300">📅 開會 & 畢業排程</button>
             <button onclick="goToAssistantFuturePlan()" class="px-3.5 py-2 rounded-lg font-bold text-sm bg-amber-100 hover:bg-amber-200 text-amber-950 border border-amber-300">🗓️ 未來名單(待定)</button>
           </div>
           <button onclick="toggleShowPt()" class="px-3 py-1.5 rounded-lg text-xs font-bold border ${showPt ? 'bg-indigo-50 border-indigo-300 text-indigo-800' : 'bg-slate-100 border-slate-300 text-slate-600'}">
@@ -1769,7 +1785,6 @@
         ${adminTab === "records" ? renderAdminRecordsTab() : ""}
         ${adminTab === "patients" ? renderAdminPatientsTab() : ""}
         ${adminTab === "checklist" ? renderAdminChecklistTab() : ""}
-        ${adminTab === "graduated" ? renderAdminGraduatedTab() : ""}
       </div>
     `;
   }
@@ -2179,6 +2194,7 @@
           <div class="flex flex-wrap gap-2">
             <button onclick="setAssistantTab('today')" class="px-4 py-2 rounded-lg font-black text-sm ${assistantTab === 'today' ? 'bg-teal-600 text-white shadow' : 'bg-white text-slate-700'}">📋 今天名單 (${formatDateWithWeekday(state.todaySchedule?.date)})</button>
             <button onclick="setAssistantTab('future')" class="px-4 py-2 rounded-lg font-black text-sm ${assistantTab === 'future' ? 'bg-amber-500 text-slate-950 shadow' : 'bg-white text-slate-700'}">🗓️ 未來名單(待定)</button>
+            <button onclick="switchView('conference_grad')" class="px-4 py-2 rounded-lg font-black text-sm bg-indigo-100 hover:bg-indigo-200 text-indigo-950 border border-indigo-300">📅 開會 & 畢業排程</button>
           </div>
           <button onclick="openAssistantGuideModal()" class="bg-indigo-600 hover:bg-indigo-700 text-white font-black text-xs px-3.5 py-2 rounded-lg shadow">
             📖 操作教學（隨時查看）
@@ -2217,9 +2233,9 @@
             <div class="font-black text-sm text-amber-950">二、🗓️ 未來名單(待定)（預排下週或指定日子）</div>
             <ol class="list-decimal pl-4 space-y-1.5 text-slate-800 font-medium">
               <li>在日曆選擇要預排的未來日期（建議於星期五預排下星期一至五）。</li>
-              <li>首次開啟該日期時會自動引用<strong>上星期同星期幾的最終鎖定名單</strong>（也可隨時按「🔄 手動引用上星期同日鎖定名單」）；手動修改後不會再被自動覆蓋。</li>
-              <li>上方病人 Pool 顯示預設上堂星期，每位病人只能被選一次，加入後會自動從 Pool 消失。</li>
-              <li>下方可按<strong>常規（淺綠）／評（淺黃）／畢業（淺紅）／New Case（深綠）</strong>作視覺標記，完成後按<strong>「💾 儲存預排名單」</strong>。</li>
+              <li>首次開啟該日期時會自動引用<strong>上星期同星期幾的最終鎖定名單</strong>（也可隨時按「🔄 手動引用上星期同日鎖定名單」）；加入、移除或換節後皆會自動向上補位。</li>
+              <li>上方病人 Pool 顯示預設上堂星期，每位病人只能被選一次，加入後會自動從 Pool 消失；若要加入新症，請由上方輸入新症名稱手動加入，加入後自動顯示 <code>NEW</code>。</li>
+              <li>下方可按<strong>常規（淺綠）／評（淺黃）／畢業（淺紅）</strong>作視覺標記，完成後按<strong>「💾 儲存預排名單」</strong>。</li>
             </ol>
           </div>
         </div>
@@ -2241,7 +2257,6 @@
     const todayStr = state.todaySchedule?.date || getTodayDateStr();
     const dow = getDowFromDateStr(todayStr);
     const availablePatients = Object.values(state.patients).filter(p => p.status !== "graduated");
-    const confIds = toSafeArray(state.caseConference?.patientIds);
 
     const assignedTodayIds = new Set();
     ["session1", "session2"].forEach(sk => {
@@ -2259,7 +2274,7 @@
     const renderTodayPoolChip = (p) => `
       <div class="inline-flex items-center rounded-xl border-2 border-slate-300 bg-white shadow-sm overflow-hidden">
         <div class="px-3 py-1.5">
-          <div class="font-black text-base ${getGenderTextClass(p.gender)} leading-tight">${getDisplayName(p)} <span class="text-xs text-slate-500 font-bold">(${p.pt})</span></div>
+          <div class="font-black text-base ${getGenderTextClass(p.gender)} leading-tight">${getDisplayName(p)} ${p.status === "new" ? `<span class="bg-emerald-600 text-white text-[10px] px-1.5 py-0.5 rounded ml-1">NEW</span>` : ""} <span class="text-xs text-slate-500 font-bold">(${p.pt})</span></div>
           <div class="text-[11px] font-bold text-teal-800">預設上堂：星期${formatPatientDaysLabel(p.days)}</div>
         </div>
         ${isLocked
@@ -2293,7 +2308,15 @@
         <div class="bg-white rounded-xl p-4 shadow-sm border-2 border-teal-200 space-y-3">
           <div class="flex flex-wrap items-center justify-between gap-2 border-b pb-2">
             <h3 class="font-black text-base text-teal-950">👆 今天可選病人 Pool（每位病人只可選一次，加入後自動從下方消失）</h3>
-            <span class="text-xs font-bold text-slate-500">已排入今天兩節：${assignedTodayIds.size} 人</span>
+            <div class="flex flex-wrap items-center gap-1.5 text-xs">
+              <input id="asst-new-name" type="text" placeholder="手動輸入新症名稱..." class="border border-slate-300 rounded-lg px-2.5 py-1.5 font-bold" />
+              <select id="asst-new-gender" class="border border-slate-300 rounded-lg px-2 py-1.5 font-bold">
+                <option value="M">男</option>
+                <option value="F">女</option>
+              </select>
+              <button type="button" onclick="assistantCreateNewCaseIntoToday(1)" class="bg-emerald-700 text-white font-black px-2.5 py-1.5 rounded-lg">+新症入首節</button>
+              <button type="button" onclick="assistantCreateNewCaseIntoToday(2)" class="bg-emerald-700 text-white font-black px-2.5 py-1.5 rounded-lg">+新症入次節</button>
+            </div>
           </div>
 
           <div class="space-y-1.5">
@@ -2322,74 +2345,63 @@
           </details>
         </div>
 
-        <div class="grid grid-cols-1 lg:grid-cols-3 gap-4">
-          <div class="lg:col-span-2 bg-white rounded-xl p-4 shadow-sm space-y-3">
-            <div class="flex items-center justify-between flex-wrap gap-2">
-              <h3 class="font-black text-base">當天出席名單與節數（自動向上排齊）</h3>
-              <div class="flex gap-1.5">
-                <button onclick="setAdminSession(1)" class="px-3.5 py-1.5 rounded-lg text-xs font-black ${adminSelectedSession === 1 ? 'bg-sky-600 text-white' : 'bg-slate-200'}">第一節 (09:30-10:40)</button>
-                <button onclick="setAdminSession(2)" class="px-3.5 py-1.5 rounded-lg text-xs font-black ${adminSelectedSession === 2 ? 'bg-amber-500 text-slate-950' : 'bg-slate-200'}">第二節 (10:50-11:50)</button>
-              </div>
-            </div>
-            <div class="divide-y text-sm">
-              ${Array.from({ length: 15 }, (_, idx) => idx + 1).map(i => {
-                const assign = sessObj.slots?.[i];
-                const p = assign ? state.patients[assign.patientId] : null;
-                return `
-                  <div class="py-2 flex flex-wrap items-center justify-between gap-2">
-                    <div class="flex items-center gap-2 flex-wrap">
-                      <span class="font-black px-2 py-0.5 rounded text-xs ${adminSelectedSession === 1 ? 'bg-sky-100 text-sky-800' : 'bg-amber-100 text-amber-800'}">${String(i).padStart(2, "0")}</span>
-                      ${p ? `<span class="font-bold ${getGenderTextClass(p.gender)}">${getDisplayName(p)}</span>${renderInlineMobilityBadge(p)}` : `<span class="text-xs text-slate-400">空置</span>`}
-                    </div>
-                    ${(p && !isLocked) ? `
-                      <div class="flex items-center gap-1.5">
-                        <button onclick="swapPatientSession(${adminSelectedSession}, false, ${i})" class="bg-indigo-100 text-indigo-800 text-xs font-bold px-2 py-1 rounded">換節</button>
-                        <button onclick="removeSlotPatient(${adminSelectedSession}, false, ${i})" class="bg-rose-100 text-rose-800 text-xs font-bold px-2 py-1 rounded">移除</button>
-                      </div>
-                    ` : ""}
-                  </div>
-                `;
-              }).join("")}
+        <div class="bg-white rounded-xl p-4 shadow-sm space-y-3">
+          <div class="flex items-center justify-between flex-wrap gap-2">
+            <h3 class="font-black text-base">當天出席名單與節數（自動向上補位 · 已排入 ${assignedTodayIds.size} 人）</h3>
+            <div class="flex gap-1.5">
+              <button onclick="setAdminSession(1)" class="px-3.5 py-1.5 rounded-lg text-xs font-black ${adminSelectedSession === 1 ? 'bg-sky-600 text-white' : 'bg-slate-200'}">第一節 (09:30-10:40)</button>
+              <button onclick="setAdminSession(2)" class="px-3.5 py-1.5 rounded-lg text-xs font-black ${adminSelectedSession === 2 ? 'bg-amber-500 text-slate-950' : 'bg-slate-200'}">第二節 (10:50-11:50)</button>
             </div>
           </div>
-
-          <div class="space-y-4">
-            <div class="bg-white rounded-xl p-4 shadow-sm space-y-2.5">
-              <h3 class="font-black text-base text-emerald-800">建立新症檔案</h3>
-              <input id="asst-new-name" type="text" placeholder="輸入新症病人姓名..." class="w-full border border-slate-300 rounded-lg px-3 py-2 text-sm" />
-              <select id="asst-new-gender" class="w-full border border-slate-300 rounded-lg px-3 py-2 text-sm">
-                <option value="M">男 (藍字)</option>
-                <option value="F">女 (紅字)</option>
-              </select>
-              <button onclick="assistantCreateNewCase()" class="w-full bg-emerald-600 hover:bg-emerald-700 text-white font-bold py-2 rounded-lg text-sm">➕ 建立新症 (自動加密同步)</button>
-            </div>
-
-            <div class="bg-white rounded-xl p-4 shadow-sm space-y-2.5">
-              <h3 class="font-black text-base text-indigo-800">下次開會名單</h3>
-              <input type="date" value="${state.caseConference?.meetingDate || ""}" onchange="setConferenceDate(this.value)" class="w-full border border-slate-300 rounded-lg px-3 py-1.5 text-sm" />
-              <div class="max-h-48 overflow-y-auto border rounded-lg p-2 space-y-1 text-xs">
-                ${availablePatients.filter(p => p.status !== "sub").map(p => `
-                  <label class="flex items-center gap-2 p-1 hover:bg-slate-50 rounded cursor-pointer">
-                    <input type="checkbox" ${confIds.includes(p.id) ? "checked" : ""} onchange="toggleConferencePatient('${p.id}')" class="accent-indigo-600" />
-                    <span class="font-bold ${getGenderTextClass(p.gender)}">${getDisplayName(p)}</span>
-                  </label>
-                `).join("")}
-              </div>
-            </div>
-
-            <div class="bg-white rounded-xl p-4 shadow-sm space-y-2.5">
-              <h3 class="font-black text-base text-slate-800">標記畢業同學</h3>
-              <select id="asst-grad-select" class="w-full border border-slate-300 rounded-lg px-3 py-2 text-sm">
-                <option value="">選擇今日畢業病人...</option>
-                ${availablePatients.map(p => `<option value="${p.id}">${getDisplayName(p)}</option>`).join("")}
-              </select>
-              <button onclick="assistantGraduatePatient()" class="w-full bg-slate-800 hover:bg-slate-700 text-white font-bold py-2 rounded-lg text-sm">🎓 確認畢業並移出現役名單</button>
-            </div>
+          <div class="divide-y text-sm">
+            ${Array.from({ length: 15 }, (_, idx) => idx + 1).map(i => {
+              const assign = sessObj.slots?.[i];
+              const p = assign ? state.patients[assign.patientId] : null;
+              return `
+                <div class="py-2 flex flex-wrap items-center justify-between gap-2">
+                  <div class="flex items-center gap-2 flex-wrap">
+                    <span class="font-black px-2 py-0.5 rounded text-xs ${adminSelectedSession === 1 ? 'bg-sky-100 text-sky-800' : 'bg-amber-100 text-amber-800'}">${String(i).padStart(2, "0")}</span>
+                    ${p ? `<span class="font-bold ${getGenderTextClass(p.gender)}">${getDisplayName(p)}</span>${p.status === 'new' ? '<span class="bg-emerald-600 text-white text-[10px] font-black px-1.5 py-0.5 rounded">NEW</span>' : ''}${renderInlineMobilityBadge(p)}` : `<span class="text-xs text-slate-400">空置</span>`}
+                  </div>
+                  ${(p && !isLocked) ? `
+                    <div class="flex items-center gap-1.5">
+                      <button onclick="swapPatientSession(${adminSelectedSession}, false, ${i})" class="bg-indigo-100 text-indigo-800 text-xs font-bold px-2 py-1 rounded">換節</button>
+                      <button onclick="removeSlotPatient(${adminSelectedSession}, false, ${i})" class="bg-rose-100 text-rose-800 text-xs font-bold px-2 py-1 rounded">移除</button>
+                    </div>
+                  ` : ""}
+                </div>
+              `;
+            }).join("")}
           </div>
         </div>
       </div>
     `;
   }
+
+  window.assistantCreateNewCaseIntoToday = async (sessNum) => {
+    if (state.todaySchedule?.isLocked) return alert("🔒 今天名單已鎖定，請先解鎖再加入新症。");
+    const input = document.getElementById("asst-new-name");
+    const rawName = (input?.value || "").trim();
+    const gender = document.getElementById("asst-new-gender")?.value || "M";
+    if (!rawName) return alert("請輸入新症名稱");
+    const id = "DRC-" + String(Object.keys(state.patients).length + 1).padStart(3, "0");
+    localNameMap[id] = rawName;
+    localStorage.setItem(USB_MAP_STORAGE_KEY, JSON.stringify(localNameMap));
+
+    const newPatientObj = {
+      id, maskedName: maskPatientName(rawName), gender, status: "new", days: [], isRenal: false,
+      pt: getAllTherapistNames()[0] || "待分配", affectedSide: "無", assistLevel: "SBA", aidType: "W/C", aidExtras: [],
+      fallRiskCount: 0, fallEduCompleted: false, needsEval: true, smartRehab: false,
+      reviewDate: "", finalDate: "", reviewDone: false, finalDone: false,
+      graduatedDate: "", graduatedNote: "", conferenceNote: "",
+      exercises: [WALKING_EXERCISE_NAME], notes: "新症待評估", noteQrOnly: false, outcomeStages: createEmptyStageRecords()
+    };
+    state.patients[id] = newPatientObj;
+    input.value = "";
+    await autoSyncEncryptedVault();
+    saveState({ [`patients/${id}`]: newPatientObj, ...(state.encryptedNameVault ? { encryptedNameVault: state.encryptedNameVault } : {}) });
+    quickAddPatientToTodaySession(sessNum, id);
+  };
 
   window.quickAddPatientToTodaySession = (sessNum, pid) => {
     if (state.todaySchedule?.isLocked) return alert("🔒 今天名單已鎖定，請先解鎖再修改。");
@@ -2508,6 +2520,8 @@
     const lastWeekDate = shiftDateStr(targetDate, -7);
     const hasLastWeekLocked = Boolean(state.lockedSchedules?.[lastWeekDate]);
     const plan = getOrSeedFuturePlanForDate(targetDate, false);
+    compactFuturePlanSession(targetDate, 1);
+    compactFuturePlanSession(targetDate, 2);
     const s1Rows = toSafeArray(plan.session1);
     const s2Rows = toSafeArray(plan.session2);
 
@@ -2528,7 +2542,7 @@
     const renderSelectablePatientCard = (p) => `
       <div class="inline-flex items-center rounded-xl border-2 border-slate-300 bg-white shadow-sm overflow-hidden">
         <div class="px-3 py-1.5">
-          <div class="font-black text-base ${getGenderTextClass(p.gender)} leading-tight">${getDisplayName(p)} <span class="text-xs text-slate-500 font-bold">(${p.pt})</span></div>
+          <div class="font-black text-base ${getGenderTextClass(p.gender)} leading-tight">${getDisplayName(p)} ${p.status === "new" ? `<span class="bg-emerald-600 text-white text-[10px] px-1.5 py-0.5 rounded ml-1">NEW</span>` : ""} <span class="text-xs text-slate-500 font-bold">(${p.pt})</span></div>
           <div class="text-[11px] font-bold text-teal-800">預設上堂：星期${formatPatientDaysLabel(p.days)}</div>
         </div>
         <button type="button" onclick="addPatientToFuturePlan('${targetDate}', 1, '${p.id}')" class="px-2.5 py-2.5 bg-sky-600 hover:bg-sky-700 text-white font-black text-xs self-stretch">+第一節</button>
@@ -2566,7 +2580,7 @@
               <button type="button" onclick="selectFutureTargetDate('${qd}')" class="px-2.5 py-1 rounded-lg font-bold border ${qd === targetDate ? 'bg-slate-900 text-white border-slate-950' : 'bg-slate-50 hover:bg-slate-100 text-slate-700 border-slate-300'}">${formatDateWithWeekday(qd)}</button>
             `).join("")}
           </div>
-          <div class="text-xs text-slate-500">ℹ️ ${plan.sourceHint || ""}</div>
+          <div class="text-xs text-slate-500">ℹ️ ${plan.sourceHint || ""}（每次加入、移除或換節會自動向上補位）</div>
         </div>
 
         <div class="bg-white rounded-xl p-4 shadow-sm border-2 border-teal-200 space-y-3">
@@ -2575,7 +2589,7 @@
               <h3 class="font-black text-base text-teal-950">👆 可選病人池（每位病人只可選一次，加入後自動從下方消失）</h3>
             </div>
             <div class="flex flex-wrap items-center gap-1.5 text-xs">
-              <input id="future-quick-new-name" type="text" placeholder="預先輸入新症名稱..." class="border border-slate-300 rounded-lg px-2.5 py-1.5 font-bold" />
+              <input id="future-quick-new-name" type="text" placeholder="手動輸入新症名稱..." class="border border-slate-300 rounded-lg px-2.5 py-1.5 font-bold" />
               <select id="future-quick-new-gender" class="border border-slate-300 rounded-lg px-2 py-1.5 font-bold">
                 <option value="M">男</option>
                 <option value="F">女</option>
@@ -2620,7 +2634,7 @@
   }
 
   function renderFutureSessionList(targetDate, sessNum, title, rows) {
-    const safeRows = toSafeArray(rows);
+    const safeRows = toSafeArray(rows).filter(r => r && r.patientId);
     const headerCls = sessNum === 1 ? "bg-sky-700 text-white" : "bg-amber-500 text-slate-950";
     const itemsHtml = [];
 
@@ -2637,30 +2651,30 @@
         `);
       } else {
         const flag = entry.actionFlag || "";
+        const isManualNew = p.status === "new";
         const rowBgClass = flag === "regular"
           ? "bg-emerald-100 border-emerald-400"
           : flag === "eval"
             ? "bg-amber-100 border-amber-400"
             : flag === "graduated"
               ? "bg-rose-100 border-rose-400"
-              : flag === "new_case"
-                ? "bg-emerald-700 text-white border-emerald-900"
+              : isManualNew
+                ? "bg-emerald-50 border-emerald-400"
                 : "bg-white border-slate-200";
-        const nameColorClass = flag === "new_case" ? "text-white" : getGenderTextClass(p.gender);
 
         itemsHtml.push(`
           <div class="flex flex-wrap items-center justify-between gap-2 py-2 px-3 rounded-lg border-2 ${rowBgClass} transition text-xs">
             <div class="flex items-center gap-2 flex-wrap">
-              <span class="font-mono font-black ${flag === 'new_case' ? 'text-emerald-100' : 'text-slate-500'}">${String(slotNum).padStart(2, "0")}</span>
-              <span class="font-black text-base ${nameColorClass}">${getDisplayName(p)}</span>
+              <span class="font-mono font-black text-slate-500">${String(slotNum).padStart(2, "0")}</span>
+              <span class="font-black text-base ${getGenderTextClass(p.gender)}">${getDisplayName(p)}</span>
+              ${isManualNew ? `<span class="bg-emerald-600 text-white text-[11px] font-black px-1.5 py-0.5 rounded">NEW</span>` : ""}
               <span class="px-1.5 py-0.5 rounded text-[11px] font-bold ${getTherapistBadgeClass(p.pt)}">${p.pt}</span>
-              <span class="text-[11px] font-bold ${flag === 'new_case' ? 'text-emerald-100' : 'text-slate-500'}">[預設:${formatPatientDaysLabel(p.days)}]</span>
+              <span class="text-[11px] font-bold text-slate-500">[預設:${formatPatientDaysLabel(p.days)}]</span>
             </div>
             <div class="flex items-center gap-1 flex-wrap">
               <button type="button" onclick="toggleFutureRowFlag('${targetDate}', ${sessNum}, ${idx}, 'regular')" class="px-2 py-1 rounded font-black border ${flag === 'regular' ? 'bg-emerald-600 text-white border-emerald-800' : 'bg-white text-slate-800 border-slate-300'}">常規</button>
               <button type="button" onclick="toggleFutureRowFlag('${targetDate}', ${sessNum}, ${idx}, 'eval')" class="px-2 py-1 rounded font-black border ${flag === 'eval' ? 'bg-amber-500 text-slate-950 border-amber-700' : 'bg-white text-slate-800 border-slate-300'}">評</button>
               <button type="button" onclick="toggleFutureRowFlag('${targetDate}', ${sessNum}, ${idx}, 'graduated')" class="px-2 py-1 rounded font-black border ${flag === 'graduated' ? 'bg-rose-600 text-white border-rose-800' : 'bg-white text-slate-800 border-slate-300'}">畢業</button>
-              <button type="button" onclick="toggleFutureRowFlag('${targetDate}', ${sessNum}, ${idx}, 'new_case')" class="px-2 py-1 rounded font-black border ${flag === 'new_case' ? 'bg-emerald-950 text-white border-white' : 'bg-white text-slate-800 border-slate-300'}">New Case</button>
               <button type="button" onclick="swapFutureRowSession('${targetDate}', ${sessNum}, ${idx})" class="px-2 py-1 rounded font-bold bg-indigo-100 text-indigo-900 border border-indigo-300">換節</button>
               <button type="button" onclick="deleteFutureRow('${targetDate}', ${sessNum}, ${idx})" class="px-2 py-1 rounded font-bold bg-slate-200 hover:bg-rose-600 text-slate-800 hover:text-white">移除</button>
             </div>
@@ -2669,12 +2683,11 @@
       }
     }
 
-    const activeCount = safeRows.filter(r => r && r.patientId).length;
     return `
       <div class="border border-slate-200 rounded-xl overflow-hidden bg-slate-50">
         <div class="${headerCls} px-3.5 py-2.5 font-black text-sm flex items-center justify-between">
-          <span>${title}</span>
-          <span class="text-xs opacity-90">${activeCount} / 15 人</span>
+          <span>${title}（自動向上補位）</span>
+          <span class="text-xs opacity-90">${safeRows.length} / 15 人</span>
         </div>
         <div class="p-2.5 space-y-1.5 max-h-[620px] overflow-y-auto">
           ${itemsHtml.join("")}
@@ -2721,18 +2734,17 @@
 
   window.addPatientToFuturePlan = (targetDate, sessNum, pid) => {
     const plan = getOrSeedFuturePlanForDate(targetDate, false);
+    compactFuturePlanSession(targetDate, 1);
+    compactFuturePlanSession(targetDate, 2);
     const exists = [...toSafeArray(plan.session1), ...toSafeArray(plan.session2)].some(r => r && r.patientId === pid);
     if (exists) return alert("此病人已在當天預排名單中！");
 
     const sk = sessNum === 1 ? "session1" : "session2";
-    const arr = toSafeArray(plan[sk]);
-    let targetIdx = arr.findIndex(r => !r || !r.patientId);
-    if (targetIdx === -1) {
-      if (arr.length >= 15) return alert(`第 ${sessNum} 節已滿 15 人！`);
-      targetIdx = arr.length;
-    }
-    arr[targetIdx] = { slot: targetIdx + 1, patientId: pid, actionFlag: "" };
+    const arr = toSafeArray(plan[sk]).filter(r => r && r.patientId);
+    if (arr.length >= 15) return alert(`第 ${sessNum} 節已滿 15 人！`);
+    arr.push({ slot: arr.length + 1, patientId: pid, actionFlag: "" });
     plan[sk] = arr;
+    compactFuturePlanSession(targetDate, sessNum);
     plan.savedAt = null;
     markFutureManuallyEdited(targetDate);
     saveState({ [`futureSchedules/${targetDate}`]: plan });
@@ -2753,6 +2765,7 @@
       pt: getAllTherapistNames()[0] || "待分配", affectedSide: "無", assistLevel: "SBA", aidType: "W/C", aidExtras: [],
       fallRiskCount: 0, fallEduCompleted: false, needsEval: true, smartRehab: false,
       reviewDate: "", finalDate: "", reviewDone: false, finalDone: false,
+      graduatedDate: "", graduatedNote: "", conferenceNote: "",
       exercises: [WALKING_EXERCISE_NAME], notes: "新症待評估", noteQrOnly: false, outcomeStages: createEmptyStageRecords()
     };
     state.patients[id] = newObj;
@@ -2764,6 +2777,7 @@
 
   window.toggleFutureRowFlag = (targetDate, sessNum, idx, flag) => {
     const plan = getOrSeedFuturePlanForDate(targetDate, false);
+    compactFuturePlanSession(targetDate, sessNum);
     const sk = sessNum === 1 ? "session1" : "session2";
     const arr = toSafeArray(plan[sk]);
     const row = arr[idx];
@@ -2777,10 +2791,15 @@
     const p = state.patients[row.patientId];
     const updates = { [`futureSchedules/${targetDate}`]: plan };
     if (p) {
-      if (nextFlag === "graduated") { p.status = "graduated"; updates[`patients/${p.id}/status`] = "graduated"; }
-      else if (nextFlag === "eval") { p.needsEval = true; updates[`patients/${p.id}/needsEval`] = true; }
-      else if (nextFlag === "new_case") { p.status = "new"; p.needsEval = true; updates[`patients/${p.id}/status`] = "new"; }
-      else if (nextFlag === "regular") {
+      if (nextFlag === "graduated") {
+        p.status = "graduated";
+        p.graduatedDate = targetDate;
+        updates[`patients/${p.id}/status`] = "graduated";
+        updates[`patients/${p.id}/graduatedDate`] = targetDate;
+      } else if (nextFlag === "eval") {
+        p.needsEval = true;
+        updates[`patients/${p.id}/needsEval`] = true;
+      } else if (nextFlag === "regular") {
         p.status = "active";
         stripFallEduWhenRegular(p);
         updates[`patients/${p.id}`] = p;
@@ -2792,16 +2811,21 @@
 
   window.swapFutureRowSession = (targetDate, sessNum, idx) => {
     const plan = getOrSeedFuturePlanForDate(targetDate, false);
+    compactFuturePlanSession(targetDate, 1);
+    compactFuturePlanSession(targetDate, 2);
     const fromKey = sessNum === 1 ? "session1" : "session2";
     const toKey = sessNum === 1 ? "session2" : "session1";
     const fromArr = toSafeArray(plan[fromKey]);
     const toArr = toSafeArray(plan[toKey]);
     const moving = fromArr[idx];
     if (!moving) return;
-    fromArr[idx] = null;
+    if (toArr.length >= 15) return alert("目標節數已滿 15 人！");
+    fromArr.splice(idx, 1);
     toArr.push(moving);
     plan[fromKey] = fromArr;
     plan[toKey] = toArr;
+    compactFuturePlanSession(targetDate, 1);
+    compactFuturePlanSession(targetDate, 2);
     plan.savedAt = null;
     markFutureManuallyEdited(targetDate);
     saveState({ [`futureSchedules/${targetDate}`]: plan });
@@ -2809,11 +2833,13 @@
 
   window.deleteFutureRow = (targetDate, sessNum, idx) => {
     const plan = getOrSeedFuturePlanForDate(targetDate, false);
+    compactFuturePlanSession(targetDate, sessNum);
     const sk = sessNum === 1 ? "session1" : "session2";
     const arr = toSafeArray(plan[sk]);
     if (!arr[idx]) return;
-    arr[idx] = null;
+    arr.splice(idx, 1);
     plan[sk] = arr;
+    compactFuturePlanSession(targetDate, sessNum);
     plan.savedAt = null;
     markFutureManuallyEdited(targetDate);
     saveState({ [`futureSchedules/${targetDate}`]: plan });
@@ -2821,6 +2847,8 @@
 
   window.saveFuturePlanForDate = (targetDate) => {
     const plan = getOrSeedFuturePlanForDate(targetDate, false);
+    compactFuturePlanSession(targetDate, 1);
+    compactFuturePlanSession(targetDate, 2);
     plan.savedAt = Date.now();
     markFutureManuallyEdited(targetDate);
     const updates = { [`futureSchedules/${targetDate}`]: plan };
@@ -2838,6 +2866,175 @@
 
     saveState(updates);
     alert(`💾 已儲存【${formatDateWithWeekday(targetDate)}】預排名單！系統將於該日自動套用為當天名單。`);
+  };
+
+  // =========================================================================
+  // 11B. 獨立頁面：📅 開會 & 畢業排程 (?view=conference_grad) - 可手動調整
+  // =========================================================================
+  function renderConferenceAndGraduatedView() {
+    const meetingDate = state.caseConference?.meetingDate || "";
+    const confIds = toSafeArray(state.caseConference?.patientIds);
+    const confNotes = state.caseConference?.notesByPatient || {};
+    const activePatients = Object.values(state.patients).filter(p => p.status !== "graduated");
+    const confPatients = confIds.map(id => state.patients[id]).filter(Boolean);
+    const unaddedForConf = activePatients.filter(p => !confIds.includes(p.id));
+    const graduatedPatients = Object.values(state.patients).filter(p => p.status === "graduated");
+
+    return `
+      <div class="space-y-4">
+        ${renderVaultControlBar()}
+
+        <div class="bg-white rounded-xl p-4 shadow-sm border-b border-slate-200 flex flex-wrap items-center justify-between gap-2">
+          <div>
+            <h2 class="font-black text-lg text-slate-900">📅 開會 & 畢業排程管理</h2>
+            <p class="text-xs text-slate-500">集中顯示所有 Case Conference 開會名單與畢業生排程，可隨時手動增減、修改備註或恢復狀態。</p>
+          </div>
+          <div class="flex gap-2">
+            <button onclick="switchView('assistant')" class="px-3.5 py-2 rounded-lg bg-slate-100 hover:bg-slate-200 text-slate-800 text-xs font-bold">← 返回助理安排名單</button>
+            <button onclick="switchView('admin')" class="px-3.5 py-2 rounded-lg bg-teal-600 hover:bg-teal-700 text-white text-xs font-bold">🩺 返回治療師主控</button>
+          </div>
+        </div>
+
+        <div class="grid grid-cols-1 lg:grid-cols-2 gap-4">
+          <!-- 左側：下次開會名單 (Case Conference) -->
+          <div class="bg-white rounded-xl p-4 shadow-sm border-2 border-indigo-200 space-y-3">
+            <div class="flex flex-wrap items-center justify-between gap-2 border-b pb-2.5">
+              <h3 class="font-black text-base text-indigo-950">🗣️ 開會排程名單 (${confPatients.length} 人)</h3>
+              <div class="flex items-center gap-1.5 text-xs">
+                <span class="font-bold text-slate-600">開會日期：</span>
+                <input type="date" value="${meetingDate}" onchange="setConferenceDate(this.value)" class="border border-indigo-300 rounded-lg px-2.5 py-1 font-bold bg-indigo-50" />
+              </div>
+            </div>
+
+            <!-- 手動加入開會病人 -->
+            <div class="flex gap-2 text-xs">
+              <select id="conf-add-select" class="flex-1 border border-slate-300 rounded-lg px-2.5 py-1.5 bg-white font-bold">
+                <option value="">-- 手動選擇病人加入開會名單 --</option>
+                ${unaddedForConf.map(p => `<option value="${p.id}">${getDisplayName(p)} (${p.pt} · 星期${formatPatientDaysLabel(p.days)})</option>`).join("")}
+              </select>
+              <button type="button" onclick="addSelectedPatientToConference()" class="bg-indigo-600 hover:bg-indigo-700 text-white font-black px-3 py-1.5 rounded-lg shrink-0">+ 加入開會</button>
+            </div>
+
+            <div class="space-y-2 max-h-[540px] overflow-y-auto">
+              ${confPatients.map((p, idx) => `
+                <div class="border border-indigo-200 bg-indigo-50/40 rounded-xl p-2.5 space-y-1.5 text-xs">
+                  <div class="flex items-center justify-between gap-2 flex-wrap">
+                    <div class="flex items-center gap-2 flex-wrap">
+                      <span class="font-mono font-black text-indigo-800">${idx + 1}.</span>
+                      <span class="font-black text-sm ${getGenderTextClass(p.gender)}">${getDisplayName(p)}</span>
+                      <span class="px-1.5 py-0.5 rounded text-[10px] font-bold ${getTherapistBadgeClass(p.pt)}">${p.pt}</span>
+                      ${p.reviewDate ? `<span class="bg-amber-100 text-amber-900 px-1.5 py-0.5 rounded text-[10px] font-bold">Rev: ${p.reviewDate}</span>` : ""}
+                      ${p.finalDate ? `<span class="bg-rose-100 text-rose-900 px-1.5 py-0.5 rounded text-[10px] font-bold">Fin: ${p.finalDate}</span>` : ""}
+                    </div>
+                    <div class="flex items-center gap-1">
+                      <button type="button" onclick="moveConferencePatient(${idx}, -1)" ${idx === 0 ? "disabled" : ""} class="px-2 py-0.5 rounded border bg-white font-bold">↑</button>
+                      <button type="button" onclick="moveConferencePatient(${idx}, 1)" ${idx === confPatients.length - 1 ? "disabled" : ""} class="px-2 py-0.5 rounded border bg-white font-bold">↓</button>
+                      <button type="button" onclick="openOutcomeStagesModal('${p.id}')" class="px-2 py-0.5 rounded bg-indigo-600 text-white font-bold">階段</button>
+                      <button type="button" onclick="toggleConferencePatient('${p.id}')" class="px-2 py-0.5 rounded bg-rose-100 text-rose-800 font-bold">移除</button>
+                    </div>
+                  </div>
+                  <input value="${confNotes[p.id] || p.conferenceNote || ""}" onchange="updateConferencePatientNote('${p.id}', this.value)" placeholder="輸入開會討論重點 / 目標調整備註..." class="w-full border border-slate-300 rounded px-2.5 py-1 bg-white text-xs" />
+                </div>
+              `).join("") || `<div class="text-sm text-slate-400 text-center py-6">目前尚未加入任何開會病人。</div>`}
+            </div>
+          </div>
+
+          <!-- 右側：畢業排程與畢業生檔案 (Graduated) -->
+          <div class="bg-white rounded-xl p-4 shadow-sm border-2 border-rose-200 space-y-3">
+            <div class="flex flex-wrap items-center justify-between gap-2 border-b pb-2.5">
+              <h3 class="font-black text-base text-rose-950">🎓 畢業排程與畢業生名單 (${graduatedPatients.length} 人)</h3>
+            </div>
+
+            <!-- 手動標記畢業病人 -->
+            <div class="flex gap-2 text-xs">
+              <select id="grad-page-select" class="flex-1 border border-slate-300 rounded-lg px-2.5 py-1.5 bg-white font-bold">
+                <option value="">-- 選擇病人標記為畢業 --</option>
+                ${activePatients.map(p => `<option value="${p.id}">${getDisplayName(p)} (${p.pt})</option>`).join("")}
+              </select>
+              <button type="button" onclick="graduatePatientFromPage()" class="bg-rose-600 hover:bg-rose-700 text-white font-black px-3 py-1.5 rounded-lg shrink-0">🎓 標記畢業</button>
+            </div>
+
+            <div class="space-y-2 max-h-[540px] overflow-y-auto">
+              ${graduatedPatients.map((p, idx) => `
+                <div class="border border-rose-200 bg-rose-50/40 rounded-xl p-2.5 space-y-1.5 text-xs">
+                  <div class="flex items-center justify-between gap-2 flex-wrap">
+                    <div class="flex items-center gap-2 flex-wrap">
+                      <span class="font-mono font-black text-rose-800">${idx + 1}.</span>
+                      <span class="font-black text-sm ${getGenderTextClass(p.gender)}">${getDisplayName(p)}</span>
+                      <span class="px-1.5 py-0.5 rounded text-[10px] font-bold ${getTherapistBadgeClass(p.pt)}">${p.pt}</span>
+                    </div>
+                    <div class="flex items-center gap-1 flex-wrap">
+                      <button type="button" onclick="openOutcomeStagesModal('${p.id}')" class="px-2 py-0.5 rounded bg-indigo-600 text-white font-bold">📊 階段紀錄</button>
+                      <button type="button" onclick="restoreGraduatedStatus('${p.id}', 'sub')" class="px-2 py-0.5 rounded bg-teal-600 text-white font-bold">轉回替假</button>
+                      <button type="button" onclick="restoreGraduatedStatus('${p.id}', 'active')" class="px-2 py-0.5 rounded bg-slate-800 text-white font-bold">轉回常規</button>
+                    </div>
+                  </div>
+                  <div class="grid grid-cols-1 sm:grid-cols-3 gap-1.5">
+                    <input type="date" value="${p.graduatedDate || ""}" onchange="updateGraduatedMeta('${p.id}', 'graduatedDate', this.value)" class="border border-slate-300 rounded px-2 py-1 bg-white text-xs" title="畢業日期" />
+                    <input value="${p.graduatedNote || ""}" onchange="updateGraduatedMeta('${p.id}', 'graduatedNote', this.value)" placeholder="畢業去向 / 跟進備註 (如 OPD / Home Ex)..." class="sm:col-span-2 border border-slate-300 rounded px-2.5 py-1 bg-white text-xs" />
+                  </div>
+                </div>
+              `).join("") || `<div class="text-sm text-slate-400 text-center py-6">目前暫無畢業生紀錄。</div>`}
+            </div>
+          </div>
+        </div>
+      </div>
+    `;
+  }
+
+  window.addSelectedPatientToConference = () => {
+    const pid = document.getElementById("conf-add-select")?.value;
+    if (!pid) return alert("請先選擇要加入開會的病人！");
+    const arr = toSafeArray(state.caseConference?.patientIds);
+    if (!arr.includes(pid)) arr.push(pid);
+    state.caseConference.patientIds = arr;
+    saveState({ "caseConference/patientIds": arr });
+  };
+
+  window.moveConferencePatient = (idx, delta) => {
+    const arr = toSafeArray(state.caseConference?.patientIds);
+    const target = idx + delta;
+    if (target < 0 || target >= arr.length) return;
+    const tmp = arr[idx];
+    arr[idx] = arr[target];
+    arr[target] = tmp;
+    state.caseConference.patientIds = arr;
+    saveState({ "caseConference/patientIds": arr });
+  };
+
+  window.updateConferencePatientNote = (pid, val) => {
+    if (!state.caseConference.notesByPatient) state.caseConference.notesByPatient = {};
+    state.caseConference.notesByPatient[pid] = val;
+    if (state.patients[pid]) state.patients[pid].conferenceNote = val;
+    saveState({
+      [`caseConference/notesByPatient/${pid}`]: val,
+      [`patients/${pid}/conferenceNote`]: val
+    });
+  };
+
+  window.graduatePatientFromPage = () => {
+    const pid = document.getElementById("grad-page-select")?.value;
+    if (!pid || !state.patients[pid]) return alert("請先選擇要標記畢業的病人！");
+    const todayStr = getTodayDateStr();
+    state.patients[pid].status = "graduated";
+    state.patients[pid].graduatedDate = todayStr;
+    saveState({
+      [`patients/${pid}/status`]: "graduated",
+      [`patients/${pid}/graduatedDate`]: todayStr
+    });
+  };
+
+  window.updateGraduatedMeta = (pid, field, val) => {
+    if (!state.patients[pid]) return;
+    state.patients[pid][field] = val;
+    saveState({ [`patients/${pid}/${field}`]: val });
+  };
+
+  window.restoreGraduatedStatus = (pid, nextStatus) => {
+    if (!state.patients[pid]) return;
+    state.patients[pid].status = nextStatus;
+    if (nextStatus === "active") stripFallEduWhenRegular(state.patients[pid]);
+    saveState({ [`patients/${pid}`]: state.patients[pid] });
   };
 
   window.openCategorizedPatientPicker = (targetMode, arg1, arg2, arg3) => {
@@ -2878,7 +3075,7 @@
         </div>
 
         <div class="bg-emerald-50 border border-emerald-200 rounded-xl p-3 space-y-2 text-xs">
-          <div class="font-black text-emerald-900">1. 新症（預先輸入名稱並加入）：</div>
+          <div class="font-black text-emerald-900">1. 新症（手動輸入名稱並加入）：</div>
           <div class="flex flex-wrap gap-2">
             <input id="picker-new-name" type="text" placeholder="輸入新症名稱..." class="border rounded px-2.5 py-1.5 flex-1 bg-white" />
             <select id="picker-new-gender" class="border rounded px-2 py-1.5 bg-white font-bold">
@@ -2960,6 +3157,7 @@
       pt: getAllTherapistNames()[0] || "待分配", affectedSide: "無", assistLevel: "SBA", aidType: "W/C", aidExtras: [],
       fallRiskCount: 0, fallEduCompleted: false, needsEval: true, smartRehab: false,
       reviewDate: "", finalDate: "", reviewDone: false, finalDone: false,
+      graduatedDate: "", graduatedNote: "", conferenceNote: "",
       exercises: [WALKING_EXERCISE_NAME], notes: "新症待評估", noteQrOnly: false, outcomeStages: createEmptyStageRecords()
     };
     state.patients[id] = newObj;
@@ -3028,7 +3226,6 @@
       timeText: new Date().toLocaleTimeString("zh-HK", { hour12: false })
     };
     assign.walkDistances.push(entry);
-    // 點選步行距離亦視為已開始訓練
     if ((assign.attendanceStatus || "unarrived") === "unarrived") {
       assign.attendanceStatus = "training";
     }
@@ -3130,7 +3327,7 @@
   };
 
   // =========================================================================
-  // 13. 病人總庫 + 收工 Documentation + 畢業庫 + QR Code 頁面
+  // 13. 病人總庫 + 收工 Documentation + QR Code 頁面
   // =========================================================================
   function renderAdminPatientsTab() {
     const list = Object.values(state.patients).filter(p => p.status !== "graduated");
@@ -3267,30 +3464,6 @@
     `;
   }
 
-  function renderAdminGraduatedTab() {
-    const grads = Object.values(state.patients).filter(p => p.status === "graduated");
-    return `
-      <div class="bg-white rounded-xl p-4 shadow-sm space-y-3">
-        <h3 class="font-black text-base">🎓 畢業生檔案庫 (${grads.length} 人)</h3>
-        <div class="divide-y">
-          ${grads.map(p => `
-            <div class="py-2.5 flex items-center justify-between gap-2 flex-wrap">
-              <div>
-                <span class="font-black text-sm ${getGenderTextClass(p.gender)}">${getDisplayName(p)}</span>
-                <span class="text-xs text-slate-500 ml-2">${p.pt} · 歷史運動: ${toSafeArray(p.exercises).join(", ") || "無"}</span>
-              </div>
-              <div class="flex gap-1.5">
-                <button onclick="openOutcomeStagesModal('${p.id}')" class="bg-indigo-600 text-white text-xs font-bold px-2.5 py-1.5 rounded">📊 階段紀錄</button>
-                <button onclick="restoreGraduated('${p.id}')" class="bg-teal-600 text-white text-xs font-bold px-3 py-1.5 rounded">轉回替假名單</button>
-              </div>
-            </div>
-          `).join("") || `<div class="text-sm text-slate-400 py-4">暫無畢業生紀錄。</div>`}
-        </div>
-      </div>
-    `;
-  }
-
-  // QR Code 頁面：支援更改當日運動／指定自訂運動取代 + 步行距離多次填寫
   function renderQrSlotView() {
     const sessKey = qrSession === 1 ? "session1" : "session2";
     const assign = state.todaySchedule?.[sessKey]?.slots?.[qrSlot];
@@ -3423,7 +3596,6 @@
     `;
   }
 
-  // QR 頁面：指定運動或自訂運動取代該格運動（有進度先提示確認）
   window.openReplaceExerciseModal = (sessNum, slotIdx, exIdx) => {
     const sessKey = sessNum === 1 ? "session1" : "session2";
     const assign = state.todaySchedule?.[sessKey]?.slots?.[slotIdx];
@@ -3503,7 +3675,7 @@
   };
 
   // =========================================================================
-  // 14. 視圖 5：系統設定頁 (?view=settings) - 含 Google Apps Script Email URL
+  // 14. 視圖 5：系統設定頁 (?view=settings)
   // =========================================================================
   function renderSettingsView() {
     const defaultMin = state.settings?.defaultCountdownMin || 15;
@@ -3870,7 +4042,6 @@
     }
   };
 
-  // 當點選運動後，若原本是「未在場」，直接轉為「在場訓練中」
   window.cycleExerciseStatus = (sessNum, isRenal, slotIdx, exIdx) => {
     const sessKey = sessNum === 1 ? "session1" : "session2";
     const assign = state.todaySchedule?.[sessKey]?.slots?.[slotIdx];
@@ -4251,13 +4422,6 @@
     saveState(updates);
   };
 
-  window.restoreGraduated = (pid) => {
-    if (state.patients[pid]) {
-      state.patients[pid].status = "sub";
-      saveState({ [`patients/${pid}/status`]: "sub" });
-    }
-  };
-
   window.exportFullBackup = () => {
     const blob = new Blob([JSON.stringify(state, null, 2)], { type: "application/json" });
     const a = document.createElement("a");
@@ -4282,29 +4446,6 @@
     reader.readAsText(file);
   };
 
-  window.assistantCreateNewCase = async () => {
-    const input = document.getElementById("asst-new-name");
-    const rawName = (input?.value || "").trim();
-    const gender = document.getElementById("asst-new-gender")?.value || "M";
-    if (!rawName) return alert("請輸入新症名稱");
-    const id = "DRC-" + String(Object.keys(state.patients).length + 1).padStart(3, "0");
-    localNameMap[id] = rawName;
-    localStorage.setItem(USB_MAP_STORAGE_KEY, JSON.stringify(localNameMap));
-
-    const newPatientObj = {
-      id, maskedName: maskPatientName(rawName), gender, status: "new", days: [], isRenal: false,
-      pt: getAllTherapistNames()[0] || "待分配", affectedSide: "無", assistLevel: "SBA", aidType: "W/C", aidExtras: [],
-      fallRiskCount: 0, fallEduCompleted: false, needsEval: true, smartRehab: false,
-      reviewDate: "", finalDate: "", reviewDone: false, finalDone: false,
-      exercises: [WALKING_EXERCISE_NAME], notes: "新症待評估", noteQrOnly: false, outcomeStages: createEmptyStageRecords()
-    };
-    state.patients[id] = newPatientObj;
-    input.value = "";
-    await autoSyncEncryptedVault();
-    saveState({ [`patients/${id}`]: newPatientObj, ...(state.encryptedNameVault ? { encryptedNameVault: state.encryptedNameVault } : {}) });
-    alert(`已建立新症：${rawName} (${gender === 'F' ? '女' : '男'} · 代號: ${id})。`);
-  };
-
   window.setConferenceDate = (d) => { state.caseConference.meetingDate = d; saveState({ "caseConference/meetingDate": d }); };
   window.toggleConferencePatient = (pid) => {
     const arr = toSafeArray(state.caseConference?.patientIds);
@@ -4313,13 +4454,7 @@
     state.caseConference.patientIds = arr;
     saveState({ "caseConference/patientIds": arr });
   };
-  window.assistantGraduatePatient = () => {
-    const pid = document.getElementById("asst-grad-select")?.value;
-    if (!pid || !state.patients[pid]) return;
-    state.patients[pid].status = "graduated";
-    saveState({ [`patients/${pid}/status`]: "graduated" });
-    alert("已標記為畢業並移出現役名單！");
-  };
+
   window.exportUsbNameMap = () => {
     const blob = new Blob([JSON.stringify(localNameMap, null, 2)], { type: "application/json" });
     const a = document.createElement("a");
@@ -4344,7 +4479,7 @@
   };
 
   // =========================================================================
-  // 16. FRIDs 附件參考視窗 + 病人編輯彈窗（直接更新主控排程、有進度先提示）
+  // 16. FRIDs 附件參考視窗 + 病人編輯彈窗
   // =========================================================================
   window.openFridReferenceModal = () => {
     const modal = document.getElementById("modal-box");
@@ -4541,6 +4676,7 @@
       pt: document.getElementById("new-pt-therapist").value, affectedSide: "無", assistLevel: "SBA",
       aidType: "Unaided", aidExtras: [], fallRiskCount: 0, fallEduCompleted: false, needsEval: statusVal === "new", smartRehab: false,
       reviewDate: "", finalDate: "", reviewDone: false, finalDone: false,
+      graduatedDate: "", graduatedNote: "", conferenceNote: "",
       exercises: [WALKING_EXERCISE_NAME], notes: "", noteQrOnly: false, outcomeStages: createEmptyStageRecords()
     };
     state.patients[id] = newObj;
@@ -4895,6 +5031,7 @@
     if (currentView === "tv") root.innerHTML = renderTvView();
     else if (currentView === "admin") root.innerHTML = renderAdminView();
     else if (currentView === "assistant") root.innerHTML = renderAssistantView();
+    else if (currentView === "conference_grad") root.innerHTML = renderConferenceAndGraduatedView();
     else if (currentView === "qr") root.innerHTML = renderQrSlotView();
     else if (currentView === "settings") {
       root.innerHTML = renderSettingsView();
