@@ -102,7 +102,7 @@
   const recentLocalPaths = new Map();
 
   function markLocalPathGuard(paths = []) {
-    const until = Date.now() + 2500;
+    const until = Date.now() + 6000;
     paths.forEach(p => recentLocalPaths.set(p, until));
   }
 
@@ -151,7 +151,7 @@
   // =========================================================================
   // 2. 狀態與視圖變數前置宣告
   // =========================================================================
-  const LOCAL_STATE_KEY = "TWH_DRC_SYSTEM_STATE_V13";
+  const LOCAL_STATE_KEY = "TWH_DRC_SYSTEM_STATE_V14";
   const USB_MAP_STORAGE_KEY = "TWH_DRC_LOCAL_NAME_MAP_V2";
   const SESSION_PWD_KEY = "TWH_DRC_SESSION_MASTER_PWD";
   const SIMPLE_LOCK_SESSION_KEY = "TWH_DRC_SIMPLE_PAGE_UNLOCKED";
@@ -234,7 +234,6 @@
     return Array.from(new Set([...fromSettings, ...fromPatients]));
   }
 
-  // 只有「新症（status === 'new'）且有 fall risk（fallRiskCount > 0）」才會自動跳出預防跌倒教學
   function shouldAutoAssignFallEdu(patient) {
     if (!patient) return false;
     return patient.status === "new" && (patient.fallRiskCount || 0) > 0 && !patient.fallEduCompleted;
@@ -683,7 +682,7 @@
   }
 
   // =========================================================================
-  // 5. 去識別化初始資料庫種子
+  // 5. 去識別化初始資料庫種子 (含 hasAutoSeeded 與 manuallyEdited 旗標)
   // =========================================================================
   function createEmptyStageRecords() {
     return {
@@ -853,6 +852,9 @@
       lockedSchedules: {},
       todaySchedule: {
         date: todayStr,
+        hasAutoSeeded: true,
+        manuallyEdited: false,
+        lastManualEditAt: 0,
         isLocked: false,
         lockedAt: null,
         session1: s1,
@@ -874,7 +876,6 @@
 
   function createSlotAssignment(patient, countdownMin = 15) {
     let baseEx = [...toSafeArray(patient.exercises)].filter(e => e && !e.includes("預防跌倒教學"));
-    // 只有「新症」且有 fall risk 才自動跳出預防跌倒教學
     if (shouldAutoAssignFallEdu(patient)) {
       baseEx = ["預防跌倒教學 (Fall Prevention Education)", ...baseEx].slice(0, 6);
     } else {
@@ -904,7 +905,6 @@
     };
   }
 
-  // 狀態變為常規(active)時，移除預防跌倒教學
   function stripFallEduWhenRegular(patient) {
     if (!patient || patient.status !== "active") return;
     patient.exercises = toSafeArray(patient.exercises).filter(e => e && !e.includes("預防跌倒教學"));
@@ -926,7 +926,6 @@
     });
   }
 
-  // 今天名單每次調整後自動向上緊湊排列（所有 Case 向上移）
   function compactTodaySessionSlots(sessNum) {
     const sessKey = sessNum === 1 ? "session1" : "session2";
     if (!state.todaySchedule?.[sessKey]) state.todaySchedule[sessKey] = { slots: {}, renal: {} };
@@ -942,8 +941,24 @@
     state.todaySchedule[sessKey].slots = compacted;
   }
 
+  // 標記今天名單已被手動更改，之後不再自動覆蓋
+  function markTodayManuallyEdited() {
+    if (!state.todaySchedule) return;
+    state.todaySchedule.hasAutoSeeded = true;
+    state.todaySchedule.manuallyEdited = true;
+    state.todaySchedule.lastManualEditAt = Date.now();
+  }
+
+  // 標記某未來日期已被手動更改，之後不再自動覆蓋
+  function markFutureManuallyEdited(targetDate) {
+    if (!state.futureSchedules?.[targetDate]) return;
+    state.futureSchedules[targetDate].hasAutoSeeded = true;
+    state.futureSchedules[targetDate].manuallyEdited = true;
+    state.futureSchedules[targetDate].lastManualEditAt = Date.now();
+  }
+
   // =========================================================================
-  // 6. 狀態儲存、自動載入當日預排、每日歸檔與防衝突同步層
+  // 6. 狀態儲存、自動載入當日預排(只一次)、每日歸檔與防衝突同步層
   // =========================================================================
   function buildSlotsFromPlanRows(rows) {
     const slots = {};
@@ -956,18 +971,24 @@
     return { slots, renal: {} };
   }
 
+  // 只在尚未自動更新過當天名單（且未手動修改）時執行一次
   function autoRollTodayScheduleIfNeeded() {
     if (!state) return;
     const todayStr = getTodayDateStr();
-    if (state.todaySchedule?.date === todayStr) return;
+    if (state.todaySchedule?.date === todayStr) {
+      if (state.todaySchedule.hasAutoSeeded || state.todaySchedule.manuallyEdited) return;
+    }
 
-    if (state.todaySchedule?.date) {
+    if (state.todaySchedule?.date && state.todaySchedule.date !== todayStr) {
       ensureDailyArchiveSnapshot(state.todaySchedule.date);
     }
     const plannedToday = state.futureSchedules?.[todayStr];
     if (plannedToday) {
       state.todaySchedule = {
         date: todayStr,
+        hasAutoSeeded: true,
+        manuallyEdited: false,
+        lastManualEditAt: 0,
         isLocked: false,
         lockedAt: null,
         session1: buildSlotsFromPlanRows(plannedToday.session1),
@@ -980,6 +1001,9 @@
       const makeRows = (arr) => arr.map((p, idx) => ({ slot: idx + 1, patientId: p.id, actionFlag: "" }));
       state.todaySchedule = {
         date: todayStr,
+        hasAutoSeeded: true,
+        manuallyEdited: false,
+        lastManualEditAt: 0,
         isLocked: false,
         lockedAt: null,
         session1: buildSlotsFromPlanRows(makeRows(cands.slice(0, half))),
@@ -1045,10 +1069,24 @@
     Object.entries(rawFuture).forEach(([fk, fv]) => {
       normalizedFuture[fk] = {
         date: fk,
-        savedAt: fv?.savedAt || Date.now(),
+        hasAutoSeeded: Boolean(fv?.hasAutoSeeded ?? true),
+        manuallyEdited: Boolean(fv?.manuallyEdited),
+        lastManualEditAt: fv?.lastManualEditAt || 0,
+        savedAt: fv?.savedAt || 0,
+        sourceHint: fv?.sourceHint || "",
         session1: toSafeArray(fv?.session1),
         session2: toSafeArray(fv?.session2)
       };
+    });
+
+    // 若本地有已手動修改的未來名單且時間較新或仍在保護期，保留本地版本
+    Object.entries(state?.futureSchedules || {}).forEach(([fk, lv]) => {
+      if (!lv) return;
+      const rv = normalizedFuture[fk];
+      const localNewer = lv.manuallyEdited && (!rv || (lv.lastManualEditAt || 0) >= (rv.lastManualEditAt || 0));
+      if (isPathGuarded(`futureSchedules/${fk}`) || localNewer) {
+        normalizedFuture[fk] = lv;
+      }
     });
 
     const rawLocked = raw?.lockedSchedules || {};
@@ -1074,18 +1112,22 @@
       };
     });
 
-    const nextTodaySchedule = raw?.todaySchedule ? JSON.parse(JSON.stringify(raw.todaySchedule)) : base.todaySchedule;
-    if (isPathGuarded("todaySchedule")) {
-      Object.assign(nextTodaySchedule, state?.todaySchedule || {});
+    let nextTodaySchedule = raw?.todaySchedule ? JSON.parse(JSON.stringify(raw.todaySchedule)) : base.todaySchedule;
+    const localToday = state?.todaySchedule;
+    const localTodayEdited = Boolean(localToday?.manuallyEdited && localToday?.date === nextTodaySchedule?.date);
+    const localTodayNewer = localTodayEdited && ((localToday.lastManualEditAt || 0) >= (nextTodaySchedule?.lastManualEditAt || 0));
+
+    if (isPathGuarded("todaySchedule") || localTodayNewer) {
+      nextTodaySchedule = JSON.parse(JSON.stringify(localToday));
     } else {
       ["session1", "session2"].forEach(sk => {
         if (!nextTodaySchedule[sk]) nextTodaySchedule[sk] = { slots: {}, renal: {} };
         if (!nextTodaySchedule[sk].slots) nextTodaySchedule[sk].slots = {};
         for (let i = 1; i <= 15; i++) {
           if (isPathGuarded(`todaySchedule/${sk}/slots/${i}`)) {
-            nextTodaySchedule[sk].slots[i] = state?.todaySchedule?.[sk]?.slots?.[i] ?? nextTodaySchedule[sk].slots[i];
+            nextTodaySchedule[sk].slots[i] = localToday?.[sk]?.slots?.[i] ?? nextTodaySchedule[sk].slots[i];
           } else if (nextTodaySchedule[sk].slots[i]) {
-            const localAssign = state?.todaySchedule?.[sk]?.slots?.[i];
+            const localAssign = localToday?.[sk]?.slots?.[i];
             const remoteAssign = nextTodaySchedule[sk].slots[i];
             remoteAssign.exercises = toSafeArray(remoteAssign.exercises);
             for (let exIdx = 0; exIdx < 6; exIdx++) {
@@ -1097,12 +1139,6 @@
         }
       });
     }
-
-    Object.keys(state?.futureSchedules || {}).forEach(fk => {
-      if (isPathGuarded(`futureSchedules/${fk}`)) {
-        normalizedFuture[fk] = state.futureSchedules[fk];
-      }
-    });
 
     const merged = {
       ...base,
@@ -2045,8 +2081,8 @@
           <div class="bg-teal-50 border border-teal-200 rounded-xl p-3.5 space-y-2">
             <div class="font-black text-sm text-teal-950">一、📋 今天名單（當日使用）</div>
             <ol class="list-decimal pl-4 space-y-1.5 text-slate-800 font-medium">
-              <li>上方分組病人 Pool 顯示各組可選病人與其預設上堂星期；點選「+第一節」或「+第二節」即可加入，已加入者會自動從 Pool 消失。</li>
-              <li>每次調整名單後，所有 Case 會自動向上緊湊排列；如有臨時調動，可直接按<strong>「換節」</strong>或<strong>「移除」</strong>。</li>
+              <li>系統只在尚未手動更新前自動帶入一次預設／預排名單；手動調整後不會再被自動還原。</li>
+              <li>每次加入、移除或換節後，所有 Case 會自動向上緊湊排列。</li>
               <li>只有「新症且有跌倒風險」才會自動跳出預防跌倒教學；轉為「常規」後會自動移除。</li>
               <li>確認無誤後按<strong>「🔒 鎖定今天名單」</strong>確認為當天最終名單（需要改動可隨時解鎖）。</li>
             </ol>
@@ -2056,9 +2092,9 @@
             <div class="font-black text-sm text-amber-950">二、🗓️ 未來名單(待定)（預排下週或指定日子）</div>
             <ol class="list-decimal pl-4 space-y-1.5 text-slate-800 font-medium">
               <li>在日曆選擇要預排的未來日期（建議於星期五預排下星期一至五）。</li>
-              <li>系統會自動引用<strong>上星期同星期幾的最終鎖定名單</strong>作為初步名單（也可隨時按「🔄 重新引用上星期同星期鎖定名單」）。</li>
+              <li>首次開啟該日期時會自動引用<strong>上星期同星期幾的最終鎖定名單</strong>（也可隨時按「🔄 重新引用上星期同星期鎖定名單」）；手動修改後不會再被自動覆蓋。</li>
               <li>上方病人 Pool 顯示預設上堂星期，每位病人只能被選一次，加入後會自動從 Pool 消失。</li>
-              <li>下方可按<strong>常規（淺綠）／評（淺黃）／畢業（淺紅）／New Case（深綠）</strong>作視覺標記，完成後務必按<strong>「💾 儲存預排名單」</strong>保留到當日自動使用。</li>
+              <li>下方可按<strong>常規（淺綠）／評（淺黃）／畢業（淺紅）／New Case（深綠）</strong>作視覺標記，完成後按<strong>「💾 儲存預排名單」</strong>。</li>
             </ol>
           </div>
         </div>
@@ -2076,6 +2112,7 @@
     const sessKey = adminSelectedSession === 1 ? "session1" : "session2";
     const sessObj = state.todaySchedule?.[sessKey] || { slots: {} };
     const isLocked = Boolean(state.todaySchedule?.isLocked);
+    const isManuallyEdited = Boolean(state.todaySchedule?.manuallyEdited);
     const todayStr = state.todaySchedule?.date || getTodayDateStr();
     const dow = getDowFromDateStr(todayStr);
     const availablePatients = Object.values(state.patients).filter(p => p.status !== "graduated");
@@ -2115,12 +2152,12 @@
             <div class="font-black text-sm ${isLocked ? 'text-emerald-950' : 'text-amber-950'}">
               ${isLocked
                 ? `🔒 今天名單已鎖定確認為最終名單（${formatDateWithWeekday(todayStr)}）`
-                : `🔓 今天名單尚未鎖定（${formatDateWithWeekday(todayStr)} · 調整後自動向上緊湊排列）`}
+                : `🔓 今天名單尚未鎖定（${formatDateWithWeekday(todayStr)} · ${isManuallyEdited ? '已手動更新，不再自動還原' : '僅首次自動更新一次'}）`}
             </div>
             <p class="text-xs text-slate-600 mt-0.5">
               ${isLocked
                 ? "目前已鎖定不能更改（可隨時按右側解鎖再修改）；下星期預排將自動引用此最終名單。"
-                : "每次加入、移除或換節後，所有 Case 會自動向上移齊；確認後請按「鎖定今天名單」。"}
+                : "每次加入、移除或換節後，所有 Case 會自動向上移齊且不會被自動還原；確認後請按「鎖定今天名單」。"}
             </p>
           </div>
           <button type="button" onclick="toggleLockTodaySchedule()" class="px-4 py-2.5 rounded-xl font-black text-sm shadow ${isLocked ? 'bg-slate-900 hover:bg-slate-800 text-white' : 'bg-emerald-600 hover:bg-emerald-700 text-white'}">
@@ -2246,12 +2283,13 @@
     const assign = createSlotAssignment(p, state.settings?.defaultCountdownMin || 15);
     state.todaySchedule[sessKey].slots[currentCount + 1] = assign;
     compactTodaySessionSlots(sessNum);
+    markTodayManuallyEdited();
 
     const logUpd = recordExerciseAudit({
       sessNum, slotIdx: currentCount + 1, patientId: p.id, exerciseName: "(排入今天名單)",
       prevStatus: "empty", nextStatus: "assigned", targetMin: "", durationMin: "", note: ""
     });
-    saveState({ [`todaySchedule/${sessKey}/slots`]: state.todaySchedule[sessKey].slots, ...logUpd });
+    saveState({ "todaySchedule": state.todaySchedule, ...logUpd });
   };
 
   window.toggleLockTodaySchedule = () => {
@@ -2259,11 +2297,11 @@
     const nextLocked = !Boolean(state.todaySchedule?.isLocked);
     state.todaySchedule.isLocked = nextLocked;
     state.todaySchedule.lockedAt = nextLocked ? Date.now() : null;
+    markTodayManuallyEdited();
 
     if (!state.lockedSchedules) state.lockedSchedules = {};
     const updates = {
-      "todaySchedule/isLocked": nextLocked,
-      "todaySchedule/lockedAt": state.todaySchedule.lockedAt
+      "todaySchedule": state.todaySchedule
     };
 
     if (nextLocked) {
@@ -2289,10 +2327,12 @@
     }
   };
 
-  function getOrSeedFuturePlanForDate(dateStr) {
+  // 只在尚未有該日期預排或尚未手動編輯時才做一次初始帶入
+  function getOrSeedFuturePlanForDate(dateStr, forceFromLastWeek = false) {
     if (!state.futureSchedules) state.futureSchedules = {};
-    if (state.futureSchedules[dateStr]) {
-      return state.futureSchedules[dateStr];
+    const existing = state.futureSchedules[dateStr];
+    if (existing && !forceFromLastWeek && (existing.hasAutoSeeded || existing.manuallyEdited)) {
+      return existing;
     }
 
     const lastWeekDate = shiftDateStr(dateStr, -7);
@@ -2310,7 +2350,10 @@
       };
       state.futureSchedules[dateStr] = {
         date: dateStr,
-        sourceHint: `已自動引用上星期同日 (${formatDateWithWeekday(lastWeekDate)}) 鎖定名單`,
+        hasAutoSeeded: true,
+        manuallyEdited: false,
+        lastManualEditAt: 0,
+        sourceHint: `已引用上星期同日 (${formatDateWithWeekday(lastWeekDate)}) 鎖定名單`,
         savedAt: null,
         session1: extractRows(lastWeekLocked.session1?.slots),
         session2: extractRows(lastWeekLocked.session2?.slots)
@@ -2324,6 +2367,9 @@
     const makeRows = (arr) => arr.map((p, idx) => ({ slot: idx + 1, patientId: p.id, actionFlag: "" }));
     state.futureSchedules[dateStr] = {
       date: dateStr,
+      hasAutoSeeded: true,
+      manuallyEdited: false,
+      lastManualEditAt: 0,
       sourceHint: "上星期無鎖定紀錄，已依病人預設上堂星期帶入初步名單",
       savedAt: null,
       session1: makeRows(cands.slice(0, half)),
@@ -2337,7 +2383,7 @@
     const dow = getDowFromDateStr(targetDate);
     const lastWeekDate = shiftDateStr(targetDate, -7);
     const hasLastWeekLocked = Boolean(state.lockedSchedules?.[lastWeekDate]);
-    const plan = getOrSeedFuturePlanForDate(targetDate);
+    const plan = getOrSeedFuturePlanForDate(targetDate, false);
     const s1Rows = toSafeArray(plan.session1);
     const s2Rows = toSafeArray(plan.session2);
 
@@ -2378,11 +2424,11 @@
               <span class="text-base font-black text-indigo-900">${formatDateWithWeekday(targetDate)}</span>
               ${plan.savedAt
                 ? `<span class="text-xs font-black bg-emerald-100 text-emerald-900 border border-emerald-300 px-2.5 py-1 rounded-full">✅ 已儲存預排（當日將自動套用）</span>`
-                : `<span class="text-xs font-black bg-amber-100 text-amber-900 border border-amber-300 px-2.5 py-1 rounded-full">⏳ 待定草稿（完成後請按右側儲存）</span>`}
+                : `<span class="text-xs font-black bg-amber-100 text-amber-900 border border-amber-300 px-2.5 py-1 rounded-full">⏳ ${plan.manuallyEdited ? '已手動修改（不再自動還原）' : '待定草稿'}</span>`}
             </div>
             <div class="flex flex-wrap gap-2">
               <button type="button" onclick="reimportLastWeekLocked('${targetDate}')" class="bg-indigo-100 hover:bg-indigo-200 text-indigo-900 border border-indigo-300 font-black text-xs px-3 py-2 rounded-lg">
-                🔄 引用上星期同日 (${lastWeekDate}) ${hasLastWeekLocked ? '鎖定名單' : '(無鎖定紀錄)'}
+                🔄 手動引用上星期同日 (${lastWeekDate}) ${hasLastWeekLocked ? '鎖定名單' : '(無鎖定紀錄)'}
               </button>
               <button type="button" onclick="saveFuturePlanForDate('${targetDate}')" class="bg-emerald-600 hover:bg-emerald-700 text-white font-black text-sm px-4 py-2 rounded-lg shadow">
                 💾 儲存預排名單（保留到當日使用）
@@ -2516,7 +2562,7 @@
   window.selectFutureTargetDate = (d) => {
     if (!d) return;
     futureTargetDate = d;
-    getOrSeedFuturePlanForDate(d);
+    getOrSeedFuturePlanForDate(d, false);
     render();
   };
 
@@ -2538,7 +2584,10 @@
     };
     state.futureSchedules[targetDate] = {
       date: targetDate,
-      sourceHint: `已重新引用上星期同日 (${formatDateWithWeekday(lastWeekDate)}) 鎖定名單`,
+      hasAutoSeeded: true,
+      manuallyEdited: true,
+      lastManualEditAt: Date.now(),
+      sourceHint: `已手動引用上星期同日 (${formatDateWithWeekday(lastWeekDate)}) 鎖定名單`,
       savedAt: null,
       session1: extractRows(lastWeekLocked.session1?.slots),
       session2: extractRows(lastWeekLocked.session2?.slots)
@@ -2547,7 +2596,7 @@
   };
 
   window.addPatientToFuturePlan = (targetDate, sessNum, pid) => {
-    const plan = getOrSeedFuturePlanForDate(targetDate);
+    const plan = getOrSeedFuturePlanForDate(targetDate, false);
     const exists = [...toSafeArray(plan.session1), ...toSafeArray(plan.session2)].some(r => r && r.patientId === pid);
     if (exists) return alert("此病人已在當天預排名單中！");
 
@@ -2561,6 +2610,7 @@
     arr[targetIdx] = { slot: targetIdx + 1, patientId: pid, actionFlag: "" };
     plan[sk] = arr;
     plan.savedAt = null;
+    markFutureManuallyEdited(targetDate);
     saveState({ [`futureSchedules/${targetDate}`]: plan });
   };
 
@@ -2589,7 +2639,7 @@
   };
 
   window.toggleFutureRowFlag = (targetDate, sessNum, idx, flag) => {
-    const plan = getOrSeedFuturePlanForDate(targetDate);
+    const plan = getOrSeedFuturePlanForDate(targetDate, false);
     const sk = sessNum === 1 ? "session1" : "session2";
     const arr = toSafeArray(plan[sk]);
     const row = arr[idx];
@@ -2598,6 +2648,7 @@
     row.actionFlag = nextFlag;
     plan[sk] = arr;
     plan.savedAt = null;
+    markFutureManuallyEdited(targetDate);
 
     const p = state.patients[row.patientId];
     const updates = { [`futureSchedules/${targetDate}`]: plan };
@@ -2616,7 +2667,7 @@
   };
 
   window.swapFutureRowSession = (targetDate, sessNum, idx) => {
-    const plan = getOrSeedFuturePlanForDate(targetDate);
+    const plan = getOrSeedFuturePlanForDate(targetDate, false);
     const fromKey = sessNum === 1 ? "session1" : "session2";
     const toKey = sessNum === 1 ? "session2" : "session1";
     const fromArr = toSafeArray(plan[fromKey]);
@@ -2628,23 +2679,26 @@
     plan[fromKey] = fromArr;
     plan[toKey] = toArr;
     plan.savedAt = null;
+    markFutureManuallyEdited(targetDate);
     saveState({ [`futureSchedules/${targetDate}`]: plan });
   };
 
   window.deleteFutureRow = (targetDate, sessNum, idx) => {
-    const plan = getOrSeedFuturePlanForDate(targetDate);
+    const plan = getOrSeedFuturePlanForDate(targetDate, false);
     const sk = sessNum === 1 ? "session1" : "session2";
     const arr = toSafeArray(plan[sk]);
     if (!arr[idx]) return;
     arr[idx] = null;
     plan[sk] = arr;
     plan.savedAt = null;
+    markFutureManuallyEdited(targetDate);
     saveState({ [`futureSchedules/${targetDate}`]: plan });
   };
 
   window.saveFuturePlanForDate = (targetDate) => {
-    const plan = getOrSeedFuturePlanForDate(targetDate);
+    const plan = getOrSeedFuturePlanForDate(targetDate, false);
     plan.savedAt = Date.now();
+    markFutureManuallyEdited(targetDate);
     const updates = { [`futureSchedules/${targetDate}`]: plan };
 
     if (targetDate === state.todaySchedule?.date && !state.todaySchedule?.isLocked) {
@@ -2653,6 +2707,7 @@
         state.todaySchedule.session2 = buildSlotsFromPlanRows(plan.session2);
         compactTodaySessionSlots(1);
         compactTodaySessionSlots(2);
+        markTodayManuallyEdited();
         updates["todaySchedule"] = state.todaySchedule;
       }
     }
@@ -2759,11 +2814,12 @@
       const assign = createSlotAssignment(p, state.settings?.defaultCountdownMin || 15);
       state.todaySchedule[sessKey].slots[slotIdx] = assign;
       compactTodaySessionSlots(sessNum);
+      markTodayManuallyEdited();
       const logUpd = recordExerciseAudit({
         sessNum, slotIdx, patientId: p.id, exerciseName: "(排入今天名單)",
         prevStatus: "empty", nextStatus: "assigned", targetMin: "", durationMin: "", note: ""
       });
-      saveState({ [`todaySchedule/${sessKey}/slots`]: state.todaySchedule[sessKey].slots, ...logUpd });
+      saveState({ "todaySchedule": state.todaySchedule, ...logUpd });
     }
   };
 
@@ -3393,7 +3449,7 @@
   }
 
   // =========================================================================
-  // 15. 互動邏輯（含每次調整自動向上緊湊排列）
+  // 15. 互動邏輯（含每次調整自動向上緊湊排列 + 標記已手動更改）
   // =========================================================================
   window.setAdminTab = (t) => { adminTab = String(t || "today"); render(); };
   window.setAdminSession = (s) => { adminSelectedSession = s; render(); };
@@ -3413,11 +3469,12 @@
         ex.targetMin = getExerciseMeta(ex.name).min || defaultMin; ex.durationMin = 0;
       });
     });
+    markTodayManuallyEdited();
     const logUpd = recordExerciseAudit({
       sessNum, slotIdx: 0, patientId: "", exerciseName: "本節全部運動",
       prevStatus: "mixed", nextStatus: "reset_pending", targetMin: defaultMin, durationMin: 0, note: "重置本節進度"
     });
-    saveState({ [`todaySchedule/${sessKey}`]: sObj, ...logUpd });
+    saveState({ "todaySchedule": state.todaySchedule, ...logUpd });
   };
 
   window.removeSlotPatient = (sessNum, isRenal, slotIdx) => {
@@ -3426,11 +3483,12 @@
     const prevAssign = state.todaySchedule[sessKey].slots[slotIdx];
     state.todaySchedule[sessKey].slots[slotIdx] = null;
     compactTodaySessionSlots(sessNum);
+    markTodayManuallyEdited();
     const logUpd = prevAssign ? recordExerciseAudit({
       sessNum, slotIdx, patientId: prevAssign.patientId, exerciseName: "(移除排程)",
       prevStatus: "assigned", nextStatus: "removed", targetMin: "", durationMin: "", note: ""
     }) : {};
-    saveState({ [`todaySchedule/${sessKey}/slots`]: state.todaySchedule[sessKey].slots, ...logUpd });
+    saveState({ "todaySchedule": state.todaySchedule, ...logUpd });
   };
 
   window.swapPatientSession = (sessNum, isRenal, slotIdx) => {
@@ -3446,13 +3504,13 @@
     state.todaySchedule[fromKey].slots[slotIdx] = null;
     compactTodaySessionSlots(sessNum);
     compactTodaySessionSlots(toSessNum);
+    markTodayManuallyEdited();
     const logUpd = recordExerciseAudit({
       sessNum: toSessNum, slotIdx: toCount + 1, patientId: moving.patientId, exerciseName: "(換節)",
       prevStatus: `第${sessNum}節`, nextStatus: `第${toSessNum}節`, targetMin: "", durationMin: "", note: ""
     });
     saveState({
-      [`todaySchedule/${toKey}/slots`]: state.todaySchedule[toKey].slots,
-      [`todaySchedule/${fromKey}/slots`]: state.todaySchedule[fromKey].slots,
+      "todaySchedule": state.todaySchedule,
       ...logUpd
     });
   };
@@ -3463,11 +3521,12 @@
     if (assign) {
       const prev = assign.awayStatus || "在場";
       assign.awayStatus = val;
+      markTodayManuallyEdited();
       const logUpd = recordExerciseAudit({
         sessNum, slotIdx, patientId: assign.patientId, exerciseName: "(在場狀態)",
         prevStatus: prev, nextStatus: val || "在場", targetMin: "", durationMin: "", note: ""
       });
-      saveState({ [`todaySchedule/${sessKey}/slots/${slotIdx}/awayStatus`]: val, ...logUpd });
+      saveState({ "todaySchedule": state.todaySchedule, ...logUpd });
     }
   };
 
@@ -3494,12 +3553,15 @@
         updates[`patients/${assign.patientId}/fallEduCompleted`] = true;
       }
     }
-
+    markTodayManuallyEdited();
     const logUpd = recordExerciseAudit({
       sessNum, slotIdx, patientId: assign.patientId, exerciseName: ex.name,
       prevStatus, nextStatus: ex.status, targetMin: ex.targetMin, durationMin: ex.durationMin, note: ex.note || ""
     });
     updates[`todaySchedule/${sessKey}/slots/${slotIdx}/exercises/${exIdx}`] = ex;
+    updates["todaySchedule/hasAutoSeeded"] = true;
+    updates["todaySchedule/manuallyEdited"] = true;
+    updates["todaySchedule/lastManualEditAt"] = state.todaySchedule.lastManualEditAt;
     saveState({ ...updates, ...logUpd });
   };
 
@@ -3515,11 +3577,18 @@
     ex.status = "pending";
     ex.startedAt = null;
     ex.durationMin = 0;
+    markTodayManuallyEdited();
     const logUpd = recordExerciseAudit({
       sessNum, slotIdx, patientId: assign.patientId, exerciseName: ex.name,
       prevStatus: `${prevStatus} (${prevDur}m)`, nextStatus: "pending (錯誤登記重設)", targetMin: ex.targetMin, durationMin: 0, note: ex.note || ""
     });
-    saveState({ [`todaySchedule/${sessKey}/slots/${slotIdx}/exercises/${exIdx}`]: ex, ...logUpd });
+    saveState({
+      [`todaySchedule/${sessKey}/slots/${slotIdx}/exercises/${exIdx}`]: ex,
+      "todaySchedule/hasAutoSeeded": true,
+      "todaySchedule/manuallyEdited": true,
+      "todaySchedule/lastManualEditAt": state.todaySchedule.lastManualEditAt,
+      ...logUpd
+    });
   };
 
   window.quickSwapInExercise = (sessNum, slotIdx, exName, isAdHoc) => {
@@ -3544,11 +3613,18 @@
       status: "pending", startedAt: null, targetMin: meta.min || state.settings?.defaultCountdownMin || 15, durationMin: 0
     };
     assign.exercises = list;
+    markTodayManuallyEdited();
     const logUpd = recordExerciseAudit({
       sessNum, slotIdx, patientId: assign.patientId, exerciseName: `${oldExName} → ${exName}`,
       prevStatus: isAdHoc ? "adhoc" : "swap", nextStatus: "pending", targetMin: list[targetIdx].targetMin, durationMin: 0, note: ""
     });
-    saveState({ [`todaySchedule/${sessKey}/slots/${slotIdx}/exercises/${targetIdx}`]: list[targetIdx], ...logUpd });
+    saveState({
+      [`todaySchedule/${sessKey}/slots/${slotIdx}/exercises/${targetIdx}`]: list[targetIdx],
+      "todaySchedule/hasAutoSeeded": true,
+      "todaySchedule/manuallyEdited": true,
+      "todaySchedule/lastManualEditAt": state.todaySchedule.lastManualEditAt,
+      ...logUpd
+    });
   };
 
   window.submitQrAdhocExercise = (sessNum, slotIdx) => {
@@ -3591,12 +3667,13 @@
     if (!assign) return;
     assign.preBp = document.getElementById("modal-pre-bp").value.trim();
     assign.postBp = document.getElementById("modal-post-bp").value.trim();
+    markTodayManuallyEdited();
     const logUpd = recordExerciseAudit({
       sessNum, slotIdx, patientId: assign.patientId, exerciseName: "(BP紀錄)",
       prevStatus: "bp", nextStatus: `${assign.preBp || "-"} → ${assign.postBp || "-"}`, targetMin: "", durationMin: "", note: ""
     });
     closeModal();
-    saveState({ [`todaySchedule/${sessKey}/slots/${slotIdx}`]: assign, ...logUpd });
+    saveState({ "todaySchedule": state.todaySchedule, ...logUpd });
   };
 
   window.openQrTimerOnlyModal = (sessNum, isRenal, slotIdx, exIdx) => {
@@ -3641,12 +3718,19 @@
     const prevMin = ex.targetMin;
     ex.targetMin = Math.max(1, parseInt(document.getElementById("modal-ex-target-min")?.value || "15", 10));
     ex.note = (document.getElementById("modal-ex-note")?.value || "").trim();
+    markTodayManuallyEdited();
     const logUpd = recordExerciseAudit({
       sessNum, slotIdx, patientId: assign.patientId, exerciseName: ex.name,
       prevStatus: `${ex.status} (${prevMin}m)`, nextStatus: `${ex.status} (${ex.targetMin}m)`, targetMin: ex.targetMin, durationMin: ex.durationMin, note: ex.note
     });
     closeModal();
-    saveState({ [`todaySchedule/${sessKey}/slots/${slotIdx}/exercises/${exIdx}`]: ex, ...logUpd });
+    saveState({
+      [`todaySchedule/${sessKey}/slots/${slotIdx}/exercises/${exIdx}`]: ex,
+      "todaySchedule/hasAutoSeeded": true,
+      "todaySchedule/manuallyEdited": true,
+      "todaySchedule/lastManualEditAt": state.todaySchedule.lastManualEditAt,
+      ...logUpd
+    });
   };
 
   function buildCmsTextForPatient(pid) {
