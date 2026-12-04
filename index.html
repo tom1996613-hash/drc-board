@@ -3996,6 +3996,8 @@
   function renderSettingsView() {
     const therapists = toSafeArray(state.settings?.therapists);
     const lib = state.exerciseLibrary || createDefaultExerciseLibrary();
+    const catKeys = Object.keys(lib);
+
     return `
       <div class="space-y-4">
         ${renderVaultControlBar()}
@@ -4050,28 +4052,81 @@
         </div>
 
         <div class="bg-white rounded-xl p-4 shadow-sm border border-slate-200 space-y-3 text-xs">
-          <h3 class="font-black text-base text-slate-900">🏋️ 運動與儀器項目庫管理</h3>
-          <div class="flex flex-wrap items-center gap-2">
-            <select id="set-ex-cat" class="border rounded-lg px-2.5 py-1.5 font-bold bg-white">
-              ${Object.keys(lib).map(c => `<option value="${escapeHtmlAttr(c)}">${c}</option>`).join("")}
-            </select>
-            <input id="set-ex-newname" type="text" placeholder="新項目名稱..." class="border rounded-lg px-2.5 py-1.5 font-bold" />
-            <input id="set-ex-newdesc" type="text" placeholder="英文描述 (可留空自動翻譯)..." class="border rounded-lg px-2.5 py-1.5 flex-1" />
-            <input id="set-ex-newmin" type="number" min="1" max="120" value="15" class="border rounded-lg px-2 py-1.5 w-16 font-mono text-center" />
-            <button type="button" onclick="settingsAddExercise()" class="bg-emerald-600 text-white font-black px-3 py-1.5 rounded-lg">+ 新增項目</button>
+          <div class="flex flex-wrap items-center justify-between gap-2">
+            <div>
+              <h3 class="font-black text-base text-slate-900">🏋️ 運動與儀器項目庫管理（可直接修改 Documentation 字眼、調次序、調組別）</h3>
+              <p class="text-[11px] text-slate-500">每項均顯示運動名稱、Documentation 英文描述與預設分鐘，可直接編輯儲存、上下調整次序或切換所屬組別。</p>
+            </div>
+            <div class="flex items-center gap-1.5">
+              <input id="set-new-cat-name" type="text" placeholder="新增組別名稱..." class="border rounded-lg px-2.5 py-1.5 font-bold bg-slate-50" />
+              <button type="button" onclick="settingsAddCategory()" class="bg-indigo-600 hover:bg-indigo-700 text-white font-black px-3 py-1.5 rounded-lg">+ 新增組別</button>
+            </div>
           </div>
-          <div class="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-2.5 max-h-80 overflow-y-auto pt-1">
-            ${Object.entries(lib).map(([cat, items]) => `
-              <div class="border rounded-xl p-2.5 bg-slate-50 space-y-1">
-                <div class="font-black text-slate-800">${cat} (${toSafeArray(items).length})</div>
-                <div class="space-y-1 max-h-40 overflow-y-auto">
-                  ${toSafeArray(items).map((item, idx) => {
-                    const n = typeof item === "string" ? item : item.name;
-                    return `<div class="flex items-center justify-between bg-white border rounded px-2 py-1"><span>${n}</span><button type="button" onclick="settingsDeleteExercise('${escapeHtmlAttr(cat)}', ${idx})" class="text-rose-600 font-bold">✕</button></div>`;
-                  }).join("")}
+
+          <div class="flex flex-wrap items-center gap-2 bg-slate-50 p-2.5 rounded-xl border border-slate-200">
+            <select id="set-ex-cat" class="border rounded-lg px-2.5 py-1.5 font-bold bg-white">
+              ${catKeys.map(c => `<option value="${escapeHtmlAttr(c)}">${c}</option>`).join("")}
+            </select>
+            <input id="set-ex-newname" type="text" placeholder="新項目名稱..." class="border rounded-lg px-2.5 py-1.5 font-bold bg-white" />
+            <input id="set-ex-newdesc" type="text" placeholder="Documentation 字眼 / 英文描述 (可留空自動翻譯)..." class="border rounded-lg px-2.5 py-1.5 flex-1 bg-white" />
+            <input id="set-ex-newmin" type="number" min="1" max="120" value="15" class="border rounded-lg px-2 py-1.5 w-16 font-mono text-center bg-white" title="預設分鐘" />
+            <button type="button" onclick="settingsAddExercise()" class="bg-emerald-600 hover:bg-emerald-700 text-white font-black px-3 py-1.5 rounded-lg">+ 新增項目</button>
+          </div>
+
+          <div class="grid grid-cols-1 xl:grid-cols-2 gap-3 pt-1">
+            ${catKeys.map((cat, catIdx) => {
+              const items = toSafeArray(lib[cat]);
+              const cStyle = getCategoryStyle(cat);
+              const isCollapsed = Boolean(libCollapsedState[cat]);
+              return `
+                <div class="border-2 ${cStyle.border} rounded-xl p-3 ${cStyle.bg} space-y-2">
+                  <div class="flex items-center justify-between gap-2 flex-wrap border-b border-black/10 pb-2">
+                    <div class="flex items-center gap-1.5">
+                      <button type="button" onclick="toggleLibCategoryCollapse('${escapeHtmlAttr(cat)}')" class="px-2 py-0.5 rounded bg-white/80 hover:bg-white text-slate-800 font-black border border-slate-300">${isCollapsed ? "▶ 展開" : "▼ 收合"}</button>
+                      <span class="font-black text-sm ${cStyle.text}">${cat}</span>
+                      <span class="text-[11px] font-black px-2 py-0.5 rounded-full ${cStyle.badge}">${items.length} 項</span>
+                    </div>
+                    <div class="flex items-center gap-1">
+                      <button type="button" onclick="settingsMoveCategoryOrder(${catIdx}, -1)" ${catIdx === 0 ? "disabled" : ""} class="px-2 py-1 rounded bg-white border border-slate-300 font-black ${catIdx === 0 ? 'opacity-35 cursor-not-allowed' : 'hover:bg-slate-100'}" title="組別上移">↑組別</button>
+                      <button type="button" onclick="settingsMoveCategoryOrder(${catIdx}, 1)" ${catIdx === catKeys.length - 1 ? "disabled" : ""} class="px-2 py-1 rounded bg-white border border-slate-300 font-black ${catIdx === catKeys.length - 1 ? 'opacity-35 cursor-not-allowed' : 'hover:bg-slate-100'}" title="組別下移">↓組別</button>
+                    </div>
+                  </div>
+
+                  ${isCollapsed ? "" : `
+                    <div class="space-y-1.5 max-h-96 overflow-y-auto pr-1">
+                      ${items.map((item, idx) => {
+                        const itemName = typeof item === "string" ? item : (item?.name || "");
+                        const itemDesc = typeof item === "string" ? translateExerciseToGymBoardEnglish(item) : (item?.desc || translateExerciseToGymBoardEnglish(itemName));
+                        const itemMin = typeof item === "string" ? (state.settings?.defaultCountdownMin || 15) : (item?.min || 15);
+                        const rowId = `lib-${catIdx}-${idx}`;
+                        return `
+                          <div class="bg-white border border-slate-200 rounded-lg p-2 space-y-1.5 shadow-xs">
+                            <div class="flex items-center gap-1.5 flex-wrap">
+                              <span class="font-mono font-black text-[11px] text-slate-400 w-5 text-center">${idx + 1}.</span>
+                              <input id="${rowId}-name" type="text" value="${escapeHtmlAttr(itemName)}" placeholder="運動名稱" class="border border-slate-300 rounded px-2 py-1 font-bold text-slate-900 flex-1 min-w-[120px]" />
+                              <input id="${rowId}-min" type="number" min="1" max="120" value="${itemMin}" class="border border-slate-300 rounded px-1.5 py-1 font-mono font-bold text-center w-14" title="預設分鐘" />
+                              <select id="${rowId}-cat" onchange="settingsMoveExerciseCategory('${escapeHtmlAttr(cat)}', ${idx}, this.value)" class="border border-slate-300 rounded px-1.5 py-1 font-bold bg-slate-50 text-[11px]" title="調組別">
+                                ${catKeys.map(targetCat => `<option value="${escapeHtmlAttr(targetCat)}" ${targetCat === cat ? "selected" : ""}>組別：${targetCat}</option>`).join("")}
+                              </select>
+                              <div class="flex items-center gap-0.5 shrink-0">
+                                <button type="button" onclick="settingsMoveExerciseOrder('${escapeHtmlAttr(cat)}', ${idx}, -1)" ${idx === 0 ? "disabled" : ""} class="px-1.5 py-1 rounded border bg-slate-50 font-black ${idx === 0 ? 'opacity-30 cursor-not-allowed' : 'hover:bg-slate-200'}" title="上移">↑</button>
+                                <button type="button" onclick="settingsMoveExerciseOrder('${escapeHtmlAttr(cat)}', ${idx}, 1)" ${idx === items.length - 1 ? "disabled" : ""} class="px-1.5 py-1 rounded border bg-slate-50 font-black ${idx === items.length - 1 ? 'opacity-30 cursor-not-allowed' : 'hover:bg-slate-200'}" title="下移">↓</button>
+                                <button type="button" onclick="settingsSaveExerciseItem('${escapeHtmlAttr(cat)}', ${idx}, '${rowId}')" class="px-2 py-1 rounded bg-teal-600 hover:bg-teal-700 text-white font-black" title="儲存名稱、Documentation 字眼與分鐘">儲存</button>
+                                <button type="button" onclick="settingsDeleteExercise('${escapeHtmlAttr(cat)}', ${idx})" class="px-1.5 py-1 rounded bg-rose-100 hover:bg-rose-600 text-rose-700 hover:text-white font-black" title="刪除">✕</button>
+                              </div>
+                            </div>
+                            <div class="flex items-center gap-1.5 pl-6">
+                              <span class="text-[10px] font-black text-indigo-800 bg-indigo-50 border border-indigo-200 px-1.5 py-0.5 rounded shrink-0">Doc 字眼</span>
+                              <input id="${rowId}-desc" type="text" value="${escapeHtmlAttr(itemDesc)}" placeholder="輸入 Documentation 英文描述..." class="border border-indigo-200 bg-indigo-50/30 focus:bg-white rounded px-2 py-1 text-[11px] font-medium text-slate-800 flex-1" />
+                            </div>
+                          </div>
+                        `;
+                      }).join("") || `<div class="text-slate-400 text-center py-3">此組別暫無項目</div>`}
+                    </div>
+                  `}
                 </div>
-              </div>
-            `).join("")}
+              `;
+            }).join("")}
           </div>
         </div>
 
@@ -4082,6 +4137,79 @@
       </div>
     `;
   }
+
+  window.toggleLibCategoryCollapse = (cat) => {
+    libCollapsedState[cat] = !libCollapsedState[cat];
+    render();
+  };
+
+  window.settingsAddCategory = () => {
+    const rawCat = (document.getElementById("set-new-cat-name")?.value || "").trim();
+    if (!rawCat) return alert("請輸入新組別名稱！");
+    if (!state.exerciseLibrary) state.exerciseLibrary = createDefaultExerciseLibrary();
+    if (state.exerciseLibrary[rawCat]) return alert("此組別名稱已存在！");
+    state.exerciseLibrary[rawCat] = [];
+    saveState({ [`exerciseLibrary/${rawCat}`]: [] });
+  };
+
+  window.settingsMoveCategoryOrder = (catIdx, delta) => {
+    const lib = state.exerciseLibrary || createDefaultExerciseLibrary();
+    const keys = Object.keys(lib);
+    const targetIdx = catIdx + delta;
+    if (targetIdx < 0 || targetIdx >= keys.length) return;
+    const temp = keys[catIdx];
+    keys[catIdx] = keys[targetIdx];
+    keys[targetIdx] = temp;
+    const reordered = {};
+    keys.forEach(k => { reordered[k] = lib[k]; });
+    state.exerciseLibrary = reordered;
+    saveState({ "exerciseLibrary": reordered });
+  };
+
+  window.settingsMoveExerciseOrder = (cat, idx, delta) => {
+    const arr = toSafeArray(state.exerciseLibrary?.[cat]);
+    const targetIdx = idx + delta;
+    if (targetIdx < 0 || targetIdx >= arr.length) return;
+    const temp = arr[idx];
+    arr[idx] = arr[targetIdx];
+    arr[targetIdx] = temp;
+    state.exerciseLibrary[cat] = arr;
+    saveState({ [`exerciseLibrary/${cat}`]: arr });
+  };
+
+  window.settingsMoveExerciseCategory = (fromCat, idx, toCat) => {
+    if (!toCat || fromCat === toCat) return;
+    const fromArr = toSafeArray(state.exerciseLibrary?.[fromCat]);
+    const item = fromArr[idx];
+    if (!item) return;
+    fromArr.splice(idx, 1);
+    if (!state.exerciseLibrary[toCat]) state.exerciseLibrary[toCat] = [];
+    const toArr = toSafeArray(state.exerciseLibrary[toCat]);
+    toArr.push(item);
+    state.exerciseLibrary[fromCat] = fromArr;
+    state.exerciseLibrary[toCat] = toArr;
+    saveState({
+      [`exerciseLibrary/${fromCat}`]: fromArr,
+      [`exerciseLibrary/${toCat}`]: toArr
+    });
+  };
+
+  window.settingsSaveExerciseItem = (cat, idx, rowId) => {
+    const arr = toSafeArray(state.exerciseLibrary?.[cat]);
+    if (!arr[idx]) return;
+    const newName = (document.getElementById(`${rowId}-name`)?.value || "").trim();
+    const newDesc = (document.getElementById(`${rowId}-desc`)?.value || "").trim();
+    const newMin = Math.max(1, parseInt(document.getElementById(`${rowId}-min`)?.value || "15", 10));
+    if (!newName) return alert("運動名稱不可為空！");
+    arr[idx] = {
+      name: newName,
+      desc: newDesc || translateExerciseToGymBoardEnglish(newName),
+      min: newMin
+    };
+    state.exerciseLibrary[cat] = arr;
+    saveState({ [`exerciseLibrary/${cat}`]: arr });
+    alert(`✅ 已儲存「${newName}」的名稱與 Documentation 字眼！`);
+  };
 
   window.saveAppsScriptUrl = () => {
     const url = (document.getElementById("set-apps-script-url")?.value || "").trim();
