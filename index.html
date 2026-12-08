@@ -206,6 +206,7 @@
   let recordChartMetric = "doneCount";
   let activeEvalPageDate = "";
   let historicalEvalUnlocked = false;
+  let selectedConferenceDateFilter = "ALL";
   let libCollapsedState = {};
   let backupDirHandle = null;
 
@@ -346,16 +347,39 @@
     return patient.status === "new" && (patient.fallRiskCount || 0) > 0 && !patient.fallEduCompleted;
   }
 
+  function getNormalizedConferenceByDate() {
+    const conf = state?.caseConference || {};
+    const byDate = (conf.byDate && typeof conf.byDate === "object") ? { ...conf.byDate } : {};
+    const legacyIds = toSafeArray(conf.patientIds);
+    if (legacyIds.length > 0 && Object.keys(byDate).length === 0) {
+      const legacyDate = conf.meetingDate || getDefaultWednesdayDateStr();
+      byDate[legacyDate] = {
+        patientIds: legacyIds,
+        notesByPatient: { ...(conf.notesByPatient || {}) }
+      };
+    }
+    return byDate;
+  }
+
+  function getPatientConferenceDates(patientId) {
+    if (!patientId) return [];
+    const byDate = getNormalizedConferenceByDate();
+    return Object.entries(byDate)
+      .filter(([dStr, grp]) => dStr && toSafeArray(grp?.patientIds).includes(patientId))
+      .map(([dStr]) => dStr)
+      .sort();
+  }
+
   function shouldInjectTempEvalInSlot6(patient, scheduleDateStr) {
     if (!patient || patient.status === "graduated" || patient.evalCompleted) return false;
-    const confIds = toSafeArray(state?.caseConference?.patientIds);
-    const isInConf = confIds.includes(patient.id);
+    const confDates = getPatientConferenceDates(patient.id);
+    const isInConf = confDates.length > 0;
     if (!patient.needsEval && !isInConf) return false;
 
     const candidateDates = [
       patient.reviewDate,
       patient.finalDate,
-      isInConf ? (state?.caseConference?.meetingDate || getDefaultWednesdayDateStr(scheduleDateStr)) : ""
+      ...confDates
     ].filter(Boolean);
 
     if (!candidateDates.length) return false;
@@ -368,11 +392,13 @@
 
   function isPatientAutoConferenceEvalOnDate(patientId, dateStr = null) {
     if (!patientId || !state?.caseConference) return false;
-    const confIds = toSafeArray(state.caseConference.patientIds);
-    if (!confIds.includes(patientId)) return false;
-    const meetingDate = state.caseConference.meetingDate || getDefaultWednesdayDateStr();
+    const confDates = getPatientConferenceDates(patientId);
+    if (!confDates.length) return false;
     const targetDay = dateStr || state.todaySchedule?.date || getTodayDateStr();
-    return targetDay <= meetingDate;
+    return confDates.some(meetingDate => {
+      const diff = getDiffDaysBetweenYmd(targetDay, meetingDate);
+      return diff !== null && diff >= 0 && diff <= 7;
+    });
   }
 
   function isSmartRehabUrgent(p) {
@@ -1130,7 +1156,7 @@
       patients, futureSchedules: {}, lockedSchedules: {},
       todaySchedule: { date: todayStr, hasAutoSeeded: true, manuallyEdited: false, lastManualEditAt: 0, isLocked: false, lockedAt: null, session1: s1, session2: s2 },
       dailyArchives: { [todayStr]: { date: todayStr, updatedAt: Date.now(), logs: [], session1: s1, session2: s2 } },
-      caseConference: { meetingDate: defaultWed, patientIds: [], notesByPatient: {} },
+      caseConference: { meetingDate: defaultWed, patientIds: [], notesByPatient: {}, byDate: {} },
       docChecklist: {},
       docChecklistByDate: { [todayStr]: {} }
     };
@@ -1411,11 +1437,22 @@
       patients: isPathGuarded("patients") ? (state?.patients || raw?.patients || {}) : (raw?.patients || {}),
       docChecklist: raw?.docChecklist || {},
       docChecklistByDate: raw?.docChecklistByDate || {},
-      caseConference: {
-        meetingDate: raw?.caseConference?.meetingDate || getDefaultWednesdayDateStr(),
-        patientIds: Array.isArray(raw?.caseConference?.patientIds) ? raw.caseConference.patientIds : [],
-        notesByPatient: raw?.caseConference?.notesByPatient || {}
-      }
+      caseConference: (() => {
+        const rawConf = raw?.caseConference || {};
+        const defDate = rawConf.meetingDate || getDefaultWednesdayDateStr();
+        const legacyIds = Array.isArray(rawConf.patientIds) ? rawConf.patientIds : [];
+        const legacyNotes = rawConf.notesByPatient || {};
+        const rawByDate = (rawConf.byDate && typeof rawConf.byDate === "object") ? { ...rawConf.byDate } : {};
+        if (legacyIds.length > 0 && Object.keys(rawByDate).length === 0) {
+          rawByDate[defDate] = { patientIds: legacyIds, notesByPatient: { ...legacyNotes } };
+        }
+        return {
+          meetingDate: defDate,
+          patientIds: legacyIds,
+          notesByPatient: legacyNotes,
+          byDate: rawByDate
+        };
+      })()
     };
 
     Object.values(merged.patients).forEach(p => {
@@ -3914,8 +3951,21 @@
   };
 
   function renderConferenceAndGraduatedView() {
-    const conf = state.caseConference || { meetingDate: getDefaultWednesdayDateStr(), patientIds: [], notesByPatient: {} };
-    const confIds = toSafeArray(conf.patientIds);
+    const conf = state.caseConference || { meetingDate: getDefaultWednesdayDateStr(), patientIds: [], notesByPatient: {}, byDate: {} };
+    const byDate = getNormalizedConferenceByDate();
+    const activeMeetingDate = conf.meetingDate || getDefaultWednesdayDateStr();
+    const activeDateIds = toSafeArray(byDate[activeMeetingDate]?.patientIds);
+
+    const allDatesWithPatients = Object.keys(byDate)
+      .filter(d => toSafeArray(byDate[d]?.patientIds).length > 0)
+      .sort()
+      .reverse();
+
+    const activeFilter = (selectedConferenceDateFilter === "ALL" || allDatesWithPatients.includes(selectedConferenceDateFilter))
+      ? selectedConferenceDateFilter
+      : "ALL";
+    const visibleDates = activeFilter === "ALL" ? allDatesWithPatients : [activeFilter];
+
     const graduatedPatients = Object.values(state.patients || {}).filter(p => p && p.status === "graduated");
     const activeCandidates = Object.values(state.patients || {}).filter(p => p && p.status !== "graduated");
 
@@ -3926,41 +3976,71 @@
           <div class="bg-white rounded-xl p-4 shadow-sm border border-indigo-200 space-y-3">
             <div class="flex flex-wrap items-center justify-between gap-2 border-b pb-2">
               <div>
-                <h3 class="font-black text-base text-indigo-950">📅 Case Conference 排程與評估</h3>
-                <p class="text-xs text-slate-500">列入開會名單的病人，開會日或之前 7 天內會自動於運動 6 生成正計時「評估」。</p>
-              </div>
-              <div class="flex items-center gap-1.5 text-xs">
-                <label class="font-bold text-slate-700">開會日期：</label>
-                <input id="conf-meeting-date" type="date" value="${conf.meetingDate || getDefaultWednesdayDateStr()}" onchange="updateConferenceMeetingDate(this.value)" class="border rounded-lg px-2.5 py-1 font-bold bg-indigo-50" />
+                <h3 class="font-black text-base text-indigo-950">📅 Case Conference 排程與評估（按開會日期分組）</h3>
+                <p class="text-xs text-slate-500">可為不同開會日期加入病人並按日期分組查看；開會日或之前 7 天內自動於運動 6 生成正計時「評估」。</p>
               </div>
             </div>
 
-            <div class="flex items-center gap-2 text-xs">
-              <select id="conf-add-pid" class="border rounded-lg px-2.5 py-1.5 flex-1 bg-white font-bold">
-                <option value="">-- 選擇病人加入 Case Conference --</option>
-                ${activeCandidates.filter(p => !confIds.includes(p.id)).map(p => `<option value="${p.id}">${getDisplayName(p)} (${p.id} · ${p.pt})</option>`).join("")}
-              </select>
-              <button type="button" onclick="addPatientToConference()" class="bg-indigo-600 hover:bg-indigo-700 text-white font-black px-3 py-1.5 rounded-lg">+ 加入開會</button>
+            <!-- 新增病人至指定開會日期 -->
+            <div class="bg-indigo-50/70 border border-indigo-200 rounded-xl p-3 space-y-2 text-xs">
+              <div class="flex flex-wrap items-center gap-2">
+                <label class="font-black text-indigo-950 shrink-0">加入開會日期：</label>
+                <input id="conf-meeting-date" type="date" value="${activeMeetingDate}" onchange="updateConferenceMeetingDate(this.value)" class="border border-indigo-300 rounded-lg px-2.5 py-1 font-bold bg-white" />
+                <span class="text-indigo-800 font-bold">(${formatDateWithWeekday(activeMeetingDate)})</span>
+              </div>
+              <div class="flex items-center gap-2">
+                <select id="conf-add-pid" class="border rounded-lg px-2.5 py-1.5 flex-1 bg-white font-bold">
+                  <option value="">-- 選擇病人加入 ${activeMeetingDate} 開會名單 --</option>
+                  ${activeCandidates.filter(p => !activeDateIds.includes(p.id)).map(p => `<option value="${p.id}">${getDisplayName(p)} (${p.id} · ${p.pt})</option>`).join("")}
+                </select>
+                <button type="button" onclick="addPatientToConference()" class="bg-indigo-600 hover:bg-indigo-700 text-white font-black px-3 py-1.5 rounded-lg shrink-0">+ 加入該日開會</button>
+              </div>
             </div>
 
-            <div class="space-y-2 max-h-96 overflow-y-auto text-xs">
-              ${confIds.map(pid => {
-                const p = state.patients?.[pid];
-                if (!p) return "";
-                const noteVal = conf.notesByPatient?.[pid] || p.conferenceNote || "";
+            <!-- 開會日期分組篩選列 -->
+            <div class="flex flex-wrap items-center gap-1.5 text-xs">
+              <span class="font-bold text-slate-600">按開會日期查看：</span>
+              <button type="button" onclick="setConferenceDateFilter('ALL')" class="px-2.5 py-1 rounded-lg font-black border ${activeFilter === 'ALL' ? 'bg-indigo-700 text-white border-indigo-900 shadow-sm' : 'bg-slate-50 hover:bg-indigo-50 text-slate-700 border-slate-300'}">📋 全部日期 (${allDatesWithPatients.length})</button>
+              ${allDatesWithPatients.map(dStr => {
+                const cnt = toSafeArray(byDate[dStr]?.patientIds).length;
+                const isSel = activeFilter === dStr;
+                return `<button type="button" onclick="setConferenceDateFilter('${dStr}')" class="px-2.5 py-1 rounded-lg font-black border ${isSel ? 'bg-indigo-700 text-white border-indigo-900 shadow-sm' : 'bg-white hover:bg-indigo-50 text-slate-700 border-slate-300'}">${formatDateWithWeekday(dStr)} (${cnt}人)</button>`;
+              }).join("")}
+            </div>
+
+            <!-- 按日期分組顯示開會名單 -->
+            <div class="space-y-3 max-h-[520px] overflow-y-auto text-xs pr-0.5">
+              ${visibleDates.map(dStr => {
+                const grp = byDate[dStr] || { patientIds: [], notesByPatient: {} };
+                const pids = toSafeArray(grp.patientIds);
                 return `
-                  <div class="border border-indigo-100 bg-indigo-50/40 rounded-xl p-2.5 space-y-1.5">
-                    <div class="flex items-center justify-between gap-2">
-                      <span class="font-black text-sm ${getGenderTextClass(p.gender)}">${getDisplayName(p)} <span class="text-xs text-slate-500">(${p.id} · ${p.pt})</span></span>
-                      <div class="flex items-center gap-1">
-                        <button type="button" onclick="openOutcomeStagesModal('${p.id}')" class="bg-indigo-600 text-white font-bold px-2 py-1 rounded">階段評估</button>
-                        <button type="button" onclick="removePatientFromConference('${p.id}')" class="bg-rose-100 text-rose-800 font-bold px-2 py-1 rounded">移除</button>
-                      </div>
+                  <details class="border-2 border-indigo-200 rounded-xl overflow-hidden bg-white" open>
+                    <summary class="cursor-pointer bg-indigo-100/80 hover:bg-indigo-100 px-3 py-2 flex items-center justify-between gap-2 font-black text-indigo-950">
+                      <span>📆 開會日期：${formatDateWithWeekday(dStr)}</span>
+                      <span class="text-[11px] bg-indigo-700 text-white px-2 py-0.5 rounded-full">${pids.length} 位病人</span>
+                    </summary>
+                    <div class="p-2.5 space-y-2">
+                      ${pids.map(pid => {
+                        const p = state.patients?.[pid];
+                        if (!p) return "";
+                        const noteVal = grp.notesByPatient?.[pid] || conf.notesByPatient?.[pid] || p.conferenceNote || "";
+                        return `
+                          <div class="border border-indigo-100 bg-indigo-50/40 rounded-xl p-2.5 space-y-1.5">
+                            <div class="flex items-center justify-between gap-2">
+                              <span class="font-black text-sm ${getGenderTextClass(p.gender)}">${getDisplayName(p)} <span class="text-xs text-slate-500">(${p.id} · ${p.pt})</span></span>
+                              <div class="flex items-center gap-1">
+                                <button type="button" onclick="openOutcomeStagesModal('${p.id}')" class="bg-indigo-600 hover:bg-indigo-700 text-white font-bold px-2 py-1 rounded">階段評估</button>
+                                <button type="button" onclick="removePatientFromConference('${dStr}', '${p.id}')" class="bg-rose-100 hover:bg-rose-200 text-rose-800 font-bold px-2 py-1 rounded">移除</button>
+                              </div>
+                            </div>
+                            <input type="text" value="${escapeHtmlAttr(noteVal)}" onchange="saveConferencePatientNote('${dStr}', '${p.id}', this.value)" placeholder="輸入開會討論重點 / 目標..." class="w-full border rounded-lg px-2.5 py-1 bg-white" />
+                          </div>
+                        `;
+                      }).join("")}
                     </div>
-                    <input type="text" value="${escapeHtmlAttr(noteVal)}" onchange="saveConferencePatientNote('${p.id}', this.value)" placeholder="輸入開會討論重點 / 目標..." class="w-full border rounded-lg px-2.5 py-1 bg-white" />
-                  </div>
+                  </details>
                 `;
-              }).join("") || `<div class="text-slate-400 text-center py-6">尚未加入 Case Conference 病人。</div>`}
+              }).join("") || `<div class="text-slate-400 text-center py-6">尚未加入任何 Case Conference 病人。</div>`}
             </div>
           </div>
 
@@ -3991,21 +4071,31 @@
     `;
   }
 
+  window.setConferenceDateFilter = (filterVal) => {
+    selectedConferenceDateFilter = filterVal || "ALL";
+    render();
+  };
+
   window.updateConferenceMeetingDate = (dStr) => {
     if (!dStr) return;
-    if (!state.caseConference) state.caseConference = { meetingDate: dStr, patientIds: [], notesByPatient: {} };
+    if (!state.caseConference) state.caseConference = { meetingDate: dStr, patientIds: [], notesByPatient: {}, byDate: {} };
     state.caseConference.meetingDate = dStr;
     saveState({ "caseConference/meetingDate": dStr });
   };
 
   window.addPatientToConference = () => {
     const pid = document.getElementById("conf-add-pid")?.value || "";
-    if (!pid) return;
-    if (!state.caseConference) state.caseConference = { meetingDate: getDefaultWednesdayDateStr(), patientIds: [], notesByPatient: {} };
-    const ids = toSafeArray(state.caseConference.patientIds);
+    const targetDate = (document.getElementById("conf-meeting-date")?.value || state.caseConference?.meetingDate || getDefaultWednesdayDateStr()).trim();
+    if (!pid || !targetDate) return;
+    if (!state.caseConference) state.caseConference = { meetingDate: targetDate, patientIds: [], notesByPatient: {}, byDate: {} };
+    const byDate = getNormalizedConferenceByDate();
+    if (!byDate[targetDate]) byDate[targetDate] = { patientIds: [], notesByPatient: {} };
+    const ids = toSafeArray(byDate[targetDate].patientIds);
     if (!ids.includes(pid)) {
       ids.push(pid);
-      state.caseConference.patientIds = ids;
+      byDate[targetDate].patientIds = ids;
+      state.caseConference.byDate = byDate;
+      state.caseConference.meetingDate = targetDate;
       const p = state.patients[pid];
       if (p) {
         p.needsEval = true;
@@ -4016,17 +4106,27 @@
     }
   };
 
-  window.removePatientFromConference = (pid) => {
+  window.removePatientFromConference = (dateStr, pid) => {
     if (!state.caseConference) return;
+    const byDate = getNormalizedConferenceByDate();
+    if (byDate[dateStr]) {
+      byDate[dateStr].patientIds = toSafeArray(byDate[dateStr].patientIds).filter(id => id !== pid);
+      if (byDate[dateStr].patientIds.length === 0) delete byDate[dateStr];
+    }
+    state.caseConference.byDate = byDate;
+    // 同步清理舊版根目錄清單避免殘留
     state.caseConference.patientIds = toSafeArray(state.caseConference.patientIds).filter(id => id !== pid);
-    saveState({ "caseConference/patientIds": state.caseConference.patientIds });
+    saveState({ "caseConference": state.caseConference });
   };
 
-  window.saveConferencePatientNote = (pid, noteText) => {
+  window.saveConferencePatientNote = (dateStr, pid, noteText) => {
     if (!state.caseConference) return;
-    if (!state.caseConference.notesByPatient) state.caseConference.notesByPatient = {};
-    state.caseConference.notesByPatient[pid] = noteText;
-    saveState({ [`caseConference/notesByPatient/${pid}`]: noteText });
+    const byDate = getNormalizedConferenceByDate();
+    if (!byDate[dateStr]) byDate[dateStr] = { patientIds: [pid], notesByPatient: {} };
+    if (!byDate[dateStr].notesByPatient) byDate[dateStr].notesByPatient = {};
+    byDate[dateStr].notesByPatient[pid] = noteText;
+    state.caseConference.byDate = byDate;
+    saveState({ [`caseConference/byDate/${dateStr}/notesByPatient/${pid}`]: noteText });
   };
 
   window.reactivateGraduatedPatient = (pid) => {
