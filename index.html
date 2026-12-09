@@ -43,34 +43,37 @@
     }
   </style>
 </head>
-<body class="text-slate-800">
+<body class="bg-slate-950 text-slate-800">
 
-<!-- Firebase 電郵密碼登入遮罩 (每部 iPad / 電腦首次使用登入一次即可自動保持連線) -->
-<div id="page-lock-overlay" class="fixed inset-0 bg-slate-900/95 z-[100] flex items-center justify-center p-4 no-print">
+<!-- 100% 全黑遮罩：未登入前畫面完全空白，不渲染任何系統與病人內容 -->
+<div id="page-lock-overlay" class="fixed inset-0 bg-slate-950 z-[100] flex items-center justify-center p-4 no-print">
   <div class="bg-white rounded-2xl shadow-2xl max-w-sm w-full p-6 space-y-4 text-center">
     <div class="text-3xl">🔐</div>
     <div>
       <h2 class="font-black text-lg text-slate-900">TWH DRC 部門系統登入</h2>
-      <p class="text-xs text-slate-500 mt-1">請輸入已授權的 Firebase 部門電郵與密碼</p>
+      <p id="fb-auth-checking-hint" class="text-xs text-teal-700 font-bold mt-1">⏳ 正在檢查登入狀態...</p>
     </div>
-    <div class="space-y-2.5 text-left">
-      <div>
-        <label class="text-xs font-bold text-slate-700 block mb-1">部門登入電郵 (Email)</label>
-        <input id="fb-login-email" type="email" autocomplete="username" onkeydown="if(event.key==='Enter') document.getElementById('fb-login-password').focus()" placeholder="例如：drc-staff@twh.local" class="w-full border border-slate-300 rounded-xl px-3.5 py-2.5 text-sm font-bold" />
+    <div id="fb-login-form-fields" class="hidden space-y-4">
+      <p class="text-xs text-slate-500">請輸入已授權的部門電郵與密碼後方可檢視系統</p>
+      <div class="space-y-2.5 text-left">
+        <div>
+          <label class="text-xs font-bold text-slate-700 block mb-1">部門登入電郵 (Email)</label>
+          <input id="fb-login-email" type="email" autocomplete="username" onkeydown="if(event.key==='Enter') document.getElementById('fb-login-password').focus()" placeholder="例如：drc-staff@twh.local" class="w-full border border-slate-300 rounded-xl px-3.5 py-2.5 text-sm font-bold" />
+        </div>
+        <div>
+          <label class="text-xs font-bold text-slate-700 block mb-1">登入密碼 (Password)</label>
+          <input id="fb-login-password" type="password" autocomplete="current-password" onkeydown="if(event.key==='Enter') submitFirebaseEmailLogin()" placeholder="輸入密碼..." class="w-full border border-slate-300 rounded-xl px-3.5 py-2.5 text-sm font-bold" />
+        </div>
       </div>
-      <div>
-        <label class="text-xs font-bold text-slate-700 block mb-1">登入密碼 (Password)</label>
-        <input id="fb-login-password" type="password" autocomplete="current-password" onkeydown="if(event.key==='Enter') submitFirebaseEmailLogin()" placeholder="輸入密碼..." class="w-full border border-slate-300 rounded-xl px-3.5 py-2.5 text-sm font-bold" />
-      </div>
+      <button id="fb-login-btn" type="button" onclick="submitFirebaseEmailLogin()" class="w-full bg-teal-600 hover:bg-teal-700 text-white font-black py-2.5 rounded-xl text-sm shadow">登入系統</button>
+      <p id="fb-login-error" class="text-xs text-rose-600 font-bold hidden"></p>
+      <p class="text-[11px] text-slate-400 leading-relaxed">每部 iPad / 電腦首次登入後會自動保持連線；如需每次開啟都重新輸入密碼，請使用無痕瀏覽或按右上角「登出」。</p>
     </div>
-    <button id="fb-login-btn" type="button" onclick="submitFirebaseEmailLogin()" class="w-full bg-teal-600 hover:bg-teal-700 text-white font-black py-2.5 rounded-xl text-sm shadow">登入系統並同步雲端</button>
-    <p id="fb-login-error" class="text-xs text-rose-600 font-bold hidden"></p>
-    <p class="text-[11px] text-slate-400 leading-relaxed">每部 iPad / 電腦只需在首次使用時登入一次，之後重新整理或掃描 QR Code 均會自動保持連線。</p>
   </div>
 </div>
 
-<!-- 頂部導航列 -->
-<header id="top-nav" class="bg-slate-900 text-white px-4 py-2.5 flex flex-wrap items-center justify-between gap-2 shadow-md no-print">
+<!-- 頂部導航列（未登入前預設完全隱藏） -->
+<header id="top-nav" style="display:none" class="bg-slate-900 text-white px-4 py-2.5 flex flex-wrap items-center justify-between gap-2 shadow-md no-print">
   <div class="flex items-center gap-2.5 flex-wrap">
     <span class="bg-teal-500 text-slate-950 font-black px-2.5 py-0.5 rounded text-sm">TWH DRC</span>
     <h1 class="font-bold text-base md:text-lg tracking-wide">日間復康中心實時運動看板</h1>
@@ -87,7 +90,7 @@
 </header>
 
 <!-- 主容器 -->
-<main id="app-root" class="p-2 md:p-3 max-w-[1920px] mx-auto"></main>
+<main id="app-root" style="display:none" class="p-2 md:p-3 max-w-[1920px] mx-auto"></main>
 
 <!-- 主彈窗容器 -->
 <div id="modal-backdrop" class="fixed inset-0 bg-slate-900/60 backdrop-blur-sm hidden items-center justify-center z-50 p-4 no-print">
@@ -168,11 +171,15 @@
       db = getDatabase(app);
       auth = getAuth(app);
       onAuthStateChanged(auth, (user) => {
+        const chkHint = document.getElementById("fb-auth-checking-hint");
+        const formBox = document.getElementById("fb-login-form-fields");
+        if (chkHint) chkHint.classList.add("hidden");
         if (user && !user.isAnonymous) {
           currentFirebaseUser = user;
           useFirebase = true;
           updateConnBadge(true, user.email || "");
           syncSimpleLockOverlay();
+          render();
           subscribeFirebase();
         } else {
           if (user && user.isAnonymous) {
@@ -181,8 +188,10 @@
           currentFirebaseUser = null;
           useFirebase = false;
           hasInitialSync = false;
+          if (formBox) formBox.classList.remove("hidden");
           updateConnBadge(false);
           syncSimpleLockOverlay();
+          render();
         }
       });
     } catch (e) {
@@ -1016,14 +1025,24 @@
     return JSON.parse(new TextDecoder().decode(plainBuf));
   }
 
+  function isPageAuthenticated() {
+    if (!firebaseConfig.apiKey || firebaseConfig.apiKey === "YOUR_API_KEY") return true;
+    return Boolean(currentFirebaseUser);
+  }
+
   function syncSimpleLockOverlay() {
     const overlay = document.getElementById("page-lock-overlay");
-    if (!overlay) return;
-    if (!firebaseConfig.apiKey || firebaseConfig.apiKey === "YOUR_API_KEY") {
-      overlay.style.display = "none";
-      return;
+    const navEl = document.getElementById("top-nav");
+    const rootEl = document.getElementById("app-root");
+    const authed = isPageAuthenticated();
+
+    if (overlay) overlay.style.display = authed ? "none" : "flex";
+    if (navEl) navEl.style.display = (!authed || isTvPopup) ? "none" : "flex";
+    if (rootEl) {
+      rootEl.style.display = authed ? "block" : "none";
+      if (!authed) rootEl.innerHTML = "";
     }
-    overlay.style.display = currentFirebaseUser ? "none" : "flex";
+    document.body.style.backgroundColor = authed ? "#f1f5f9" : "#020617";
   }
 
   window.openVaultUnlockModal = () => {
@@ -1172,94 +1191,7 @@
   }
 
   function buildInitialSeedData() {
-    const maskedPatients = [
-      ["沈X玲", "F", "active", [1,3,5], false, "梁", "L", "1A", "Stick", ["Gaiter"], 1, false, ["OB腳", "Nustep", "沙包", "小單車"], "不趴低，不大動作郁左手", false],
-      ["古X勝", "M", "active", [1,3,5], false, "梁", "R", "1A", "Unaided", [], 1, false, ["Nustep", "MOTO", "Buzz the Wire", "腳跟器(鐵)", "OB 腳足踏"], "危險 抱腳", false],
-      ["黃X強", "M", "active", [1,3,5], false, "梁", "R", "Indep", "Unaided", [], 0, false, ["爬山", "SWITCH", "MOTO", "彈床", "練平衡"], "", false],
-      ["盧X好", "F", "active", [1,3,5], false, "梁", "R", "Indep", "Unaided", [], 0, false, ["Buzz the Wire", "彈床", "練平衡", "吊慢跑步", "MOTO REACH"], "", false],
-      ["DELA C. P. B.", "M", "active", [1,3,5], false, "謝", "L", "1A", "Quad", [], 1, false, ["企枱", "OB腳", "Sling 腳", "坐企", "拉筋", "推手"], "", false],
-      ["甄X琼", "F", "active", [1,3,5], false, "梁", "L", "1A", "Quad", [], 1, false, ["Nustep", "牆上推波", "推手", "坐企", "試拍子踏步", "床上推波/拱橋"], "", false],
-      ["吳X尹", "M", "active", [1,3,5], false, "謝", "R", "1A", "Quad", [], 1, false, ["Leg Press", "推波", "彈床", "吊慢跑步"], "", false],
-      ["李X娟", "F", "active", [1,3,5], false, "梁", "R", "1A", "Quad", [], 1, false, ["吊慢跑步", "MOTO", "藍平衡", "坐推手", "熱", "床上推波/拱橋"], "", false],
-      ["吳X寶", "F", "active", [1,3,5], false, "謝", "R", "1A", "Unaided", [], 1, false, ["吊慢跑步", "推波", "練平衡", "OB/Legpress右腳", "治療師拉筋"], "", false],
-      ["楊X生", "M", "active", [1,3,5], false, "謝", "無", "SBA", "Quad", [], 0, false, ["MOTO", "拱橋", "治療師拉筋", "企枱斜板", "Leg Press", "OB手背拉"], "", false],
-      ["梁X雄", "M", "active", [1,3,5], false, "謝", "L", "Indep", "Unaided", [], 0, false, ["MOTO", "彈床", "Nustep", "吊慢跑步", "踏板"], "BP40%, 運動檢查 PR, RPE", false],
-      ["陳X雄", "M", "active", [1,3,5], false, "謝", "L", "Indep", "Unaided", [], 0, false, ["Leg Press", "OB手", "波波拱橋", "MOTO"], "左肩痛", false],
-      ["吳X軒", "M", "active", [1,3,5], false, "謝", "R", "SBA", "W/C", [], 0, false, ["OB腳", "震震", "彈床", "Leg Press", "圓平衡"], "", false],
-      ["林X開", "M", "active", [1,3,5], false, "謝", "L", "SBA", "Stick", [], 0, false, ["腳跟器(鐵)", "Nustep", "吊慢跑步", "治療師手法", "推手"], "", false],
-      ["譚X仁", "M", "active", [1,3,5], false, "梁", "R", "Indep", "Unaided", [], 0, false, ["SWITCH", "藍軟墊", "爬山", "吊跑步橫行"], "", false],
-      ["梁X勝", "M", "new", [1,3,5], false, "梁", "無", "SBA", "W/C", [], 0, false, [], "11/26 新CASE 收症評估", true],
-      ["潘X敏", "F", "active", [1,3,5], false, "梁", "無", "SBA", "Stick", [], 0, false, ["OB腳", "吊慢跑步", "踩數字", "藍平衡"], "", false],
-      ["馮X瑩", "F", "active", [1,3,5], false, "梁", "L", "1A", "Rollator", [], 1, false, ["Nustep", "小單車", "沙包", "推手", "拱橋"], "", false],
-      ["宋X良", "M", "active", [1,3,5], false, "梁", "L", "Indep", "Unaided", [], 0, false, ["Nustep", "MOTO", "藍軟墊", "藍單車"], "", false],
-      ["區X朗", "M", "active", [1,3,5], false, "謝", "L", "1A", "Frame", [], 1, false, ["OB腳", "踏板", "Nustep", "OB手", "沙包3磅", "IFT 雙膝"], "", false],
-      ["劉X美", "F", "active", [1,3,5], false, "梁", "無", "1A", "W/C", [], 1, false, ["吊跑步橫行", "SWITCH", "OB手", "Nustep", "moto8塊倒數(慢速)", "STIWELL 伸手指"], "", false],
-      ["章X花", "F", "active", [1,3,5], false, "謝", "R", "1A", "Unaided", [], 1, false, ["治療師行", "Leg Press", "企枱斜板", "OB腳", "黑色膠腳跟器"], "", false],
-      ["黃X雄", "M", "active", [1,3,5], false, "梁", "L", "Indep", "Unaided", [], 0, false, ["Nustep", "OB手Y字", "MOTO", "核心訓練", "軟墊flexibar"], "", false],
-      ["張X基", "M", "active", [1,3,5], false, "謝", "L", "SBA", "Quad", [], 0, false, ["Leg Press", "吊慢跑步", "核心訓練", "Nustep", "OB腳擺重", "踏板"], "", false],
-      ["周X美", "F", "active", [3], false, "謝", "無", "1A", "Stick", [], 1, false, ["MOTO", "吊慢跑步", "推波", "OB手"], "", false],
-      ["鄭X娟", "F", "active", [3], false, "梁", "Bi", "1A", "Unaided", [], 1, false, ["吊慢跑步", "OB手背拉", "Gym波轉腰", "推波", "IFT 雙膝"], "", false],
-      ["陳X輝", "M", "active", [3,5], false, "梁", "無", "SBA", "W/C", [], 0, false, [], "運動欄待補充", false],
-      ["黃X德", "M", "active", [5], false, "謝", "R", "SBA", "Quad", [], 0, false, ["MOTO", "彈床", "波波拱橋", "Nustep", "吊慢跑步"], "", false],
-      ["林X明", "M", "active", [5], false, "梁", "Bi", "Indep", "Unaided", [], 0, false, ["Nustep", "治療師手法", "船仔", "MINIPRESS"], "", false],
-      ["劉X霞", "F", "active", [2,4], false, "謝", "無", "SBA", "W/C", [], 0, false, [], "", false],
-      ["梁X權", "M", "active", [2,4], false, "梁", "L", "SBA", "Stick", [], 0, false, ["OB手背拉", "Gym波轉腰", "MOTO", "吊慢跑步", "練平衡"], "", false],
-      ["譚X釣", "M", "active", [2,4], false, "謝", "L", "SBA", "Unaided", [], 0, false, ["吊慢跑步", "彈床", "Leg Press", "MOTO"], "", false],
-      ["陳X云", "F", "active", [2,4], false, "梁", "R", "SBA", "Quad", [], 0, false, ["Nustep", "吊慢跑步", "踏板", "藍平衡"], "", false],
-      ["魯X娟", "F", "active", [2,4], false, "梁", "R", "SBA", "Quad", [], 0, false, ["拱橋", "Sling 腳", "Nustep", "藍平衡", "企台拉筋+推手"], "", false],
-      ["CORELIO L. S.", "F", "active", [2,4], false, "謝", "L", "SBA", "Stick", [], 0, false, ["Leg Press", "MOTO", "牆上推波", "治療師手法", "CLIPS", "跑步機"], "", false],
-      ["陳X賢", "F", "active", [2,4], false, "梁", "R", "SBA", "Stick", [], 0, false, ["SWITCH", "Leg Press", "練平衡", "藍單車", "吊慢跑步"], "", false],
-      ["鄧X銓", "M", "active", [2,4], false, "梁", "R", "SBA", "Quad", [], 0, false, ["波波拱橋", "Nustep", "推手", "吊慢跑步", "腳跟器(鐵)"], "", false],
-      ["高X珍", "F", "active", [2,4], false, "謝", "Bi", "1A", "Unaided", [], 1, false, ["核心訓練", "Leg Press", "推波", "企枱斜板", "MOTO"], "", false],
-      ["伍X蓮", "F", "active", [2,4], false, "梁", "無", "SBA", "W/C", [], 0, false, [], "", false],
-      ["潘X桂", "F", "active", [2,4], false, "梁", "L", "1A", "Quad", [], 1, false, ["吊慢跑步", "MOTO", "Leg Press", "手腹機", "黑色膠腳跟器"], "", false],
-      ["梁X萍", "F", "active", [2,4], false, "謝", "R", "SBA", "Quad", [], 0, false, ["吊慢跑步", "腳跟器(鐵)", "Nustep", "藍平衡", "GAITER 手腹台"], "", false],
-      ["秦X珍", "F", "active", [2,4], false, "謝", "R", "SBA", "Stick", [], 0, false, ["舉棍", "Nustep", "Gym波轉腰", "平衡跨欄"], "", false],
-      ["鄭X卿", "F", "active", [2,4], false, "梁", "無", "SBA", "W/C", [], 0, false, [], "", false],
-      ["張X兒", "F", "active", [2,4], false, "梁", "R", "SBA", "Quad", [], 0, false, ["Nustep", "治療師手法", "吊慢跑步", "手腕機", "膊頭外旋", "stiwell"], "", false],
-      ["陳X文", "M", "active", [2,4], false, "梁", "R", "1A", "Quad", [], 1, false, ["OB腳", "OB手", "MOTO", "藍軟墊", "吊慢跑步"], "", false],
-      ["蘇X光", "M", "active", [2,4], false, "梁", "R", "SBA", "Unaided", [], 0, false, ["Nustep", "推手", "治療師拉筋", "Gym波轉腰", "企台+SPLINT", "MINIPRESS"], "", false],
-      ["李X輝", "M", "active", [2,4], false, "謝", "無", "SBA", "W/C", [], 0, false, [], "", false],
-      ["盧X明", "M", "active", [1], true, "梁", "無", "SBA", "W/C", [], 0, false, [], "腎科評估", false],
-      ["董X蓉", "F", "active", [1,5], true, "謝", "無", "SBA", "Quad", [], 0, false, ["Nustep", "腳跟器(鐵)", "OB手", "起床訓練", "開關訓練"], "MRSA 感染控制", false],
-      ["鄧X浩", "M", "active", [2], true, "梁", "R", "1A", "Stick", [], 1, false, ["Leg Press", "MOTO", "Nustep", "企沙包", "藍單車"], "腎科評估", false],
-      ["宋X兒", "F", "active", [3], true, "梁", "無", "1A", "W/C", [], 1, false, ["治療師拉筋", "小單車", "OB腳", "Nustep"], "不做拱橋(OPD跟進中)", false],
-      ["蔡X榮", "M", "active", [4], true, "謝", "無", "SBA", "W/C", [], 0, false, [], "腎科評估", false],
-      ["謝X堅", "M", "active", [4], true, "謝", "無", "SBA", "W/C", [], 0, false, [], "腎科評估", false],
-      ["陳X莉", "F", "active", [5], true, "謝", "無", "SBA", "Stick", [], 0, false, ["Leg Press", "OB腳", "上斜跑步", "彈床"], "腎科評估", false],
-      ["黎X芬", "F", "sub", [], false, "梁", "無", "SBA", "W/C", [], 0, false, [], "", false],
-      ["譚X珍", "F", "sub", [], false, "謝", "無", "SBA", "W/C", [], 0, false, [], "", false],
-      ["黎X嬌", "F", "sub", [], false, "謝", "L", "Indep", "Unaided", [], 0, false, ["吊跑步橫行", "OB手", "Leg Press", "軟墊前後腳"], "", false],
-      ["蔡X薇", "F", "sub", [], false, "謝", "L", "Indep", "Unaided", [], 0, false, ["練平衡", "震震", "OB手", "腳踩波"], "", false],
-      ["鄭X輝", "M", "sub", [], false, "梁", "無", "SBA", "W/C", [], 0, false, [], "", false],
-      ["陳X華", "M", "sub", [], false, "梁", "無", "SBA", "W/C", [], 0, false, [], "", false],
-      ["吳X謙", "M", "sub", [], false, "謝", "無", "Indep", "Unaided", [], 0, false, ["魔術貼滾輪", "OB手外旋", "推波", "踏板"], "", false],
-      ["楊X業", "M", "sub", [], false, "梁", "無", "SBA", "W/C", [], 0, false, [], "", false],
-      ["梁X輝", "M", "sub", [], false, "梁", "R", "SBA", "Stick", [], 0, false, ["行山杖", "吊跑步橫行", "腳跟器(鐵)", "SWITCH"], "", false],
-      ["羅X儀", "F", "sub", [], false, "謝", "無", "SBA", "W/C", [], 0, false, [], "", false],
-      ["陳X英", "F", "sub", [], false, "謝", "L", "SBA", "Stick", [], 0, false, ["吊慢跑步", "平衡跨欄", "踩豆袋", "Leg Press"], "", false],
-      ["黃X昌", "M", "sub", [], false, "謝", "R", "SBA", "W/C", [], 0, false, ["吊慢跑步", "練平衡", "OB手背拉", "推波"], "", false],
-      ["鄭X輝", "M", "sub", [], false, "梁", "無", "SBA", "W/C", [], 0, false, [], "", false],
-      ["黃X旗", "M", "sub", [], false, "梁", "無", "Indep", "Unaided", [], 0, false, ["魔術貼滾輪", "積木", "吊慢跑步", "OB手"], "", false],
-      ["陳X銓", "M", "sub", [], false, "謝", "無", "SBA", "Stick", [], 0, false, ["吊彈床", "SWITCH", "踏板", "OB手"], "", false],
-      ["陳X枝", "M", "sub", [], false, "梁", "無", "SBA", "W/C", [], 0, false, [], "", false],
-      ["黃X儀", "F", "sub", [], false, "謝", "無", "SBA", "W/C", [], 0, false, [], "", false],
-      ["劉X帶", "F", "sub", [], false, "梁", "無", "SBA", "W/C", [], 0, false, [], "", false],
-      ["魏X兒", "F", "sub", [], false, "梁", "無", "SBA", "Quad", [], 0, false, ["治療師拉筋", "小單車", "OB腳", "Nustep"], "", false],
-      ["翁X光", "M", "sub", [], false, "謝", "無", "Indep", "Unaided", [], 0, false, ["爬山", "SWITCH", "弓字蹲", "OB手背拉", "踏板", "腳控球"], "", false],
-      ["袁X", "M", "sub", [], false, "梁", "無", "SBA", "W/C", [], 0, false, [], "", false],
-      ["王X榮", "M", "sub", [], false, "謝", "無", "1A", "Unaided", [], 1, false, ["Leg Press", "跑步機1.8MPH", "平衡墊+跨欄", "推手", "練腳尖", "Nustep"], "", false],
-      ["梁X儀", "F", "sub", [], false, "梁", "無", "SBA", "Quad", [], 0, false, ["吊慢跑步", "治療師拉筋", "推波", "推波左"], "", false],
-      ["梁X鉅", "M", "sub", [], false, "謝", "L", "1A", "Quad", [], 1, false, ["OB手背拉", "MOTO", "波波拱橋", "SWITCH", "IFT 雙膝"], "", false],
-      ["黎X灝", "M", "sub", [], false, "梁", "無", "1A", "Quad", [], 1, false, ["Nustep", "沙包 2磅", "踏板", "跑步機吊行"], "", false],
-      ["王X玉", "F", "sub", [], false, "謝", "無", "SBA", "W/C", [], 0, false, [], "", false],
-      ["李X嘉", "F", "sub", [], false, "梁", "無", "SBA", "W/C", [], 0, false, [], "", false],
-      ["陳X娣", "F", "sub", [], false, "梁", "無", "1A", "Unaided", [], 1, false, ["爬山", "中跑步", "沙包 2磅", "Nustep"], "", false],
-      ["周X生", "M", "sub", [], false, "謝", "無", "SBA", "W/C", [], 0, false, [], "", false],
-      ["謝X儀", "F", "sub", [], false, "梁", "無", "SBA", "W/C", [], 0, false, [], "", false],
-      ["朱X樑", "M", "sub", [], false, "梁", "L", "Indep", "Unaided", [], 0, false, ["上斜跑步", "OB手背拉", "MOTO", "震震"], "", false],
-      ["梁X芯", "F", "sub", [], false, "謝", "無", "SBA", "W/C", [], 0, false, [], "", false]
-    ];
+    const maskedPatients = [];
 
     const patients = {};
     maskedPatients.forEach((row, idx) => {
@@ -1830,7 +1762,8 @@
   };
 
   function updateNavHighlight() {
-    const navEl = document.getElementById("top-nav"); if (navEl) navEl.style.display = isTvPopup ? "none" : "flex";
+    const navEl = document.getElementById("top-nav");
+    if (navEl) navEl.style.display = (!isPageAuthenticated() || isTvPopup) ? "none" : "flex";
     ["tv", "admin", "assistant", "conference_grad", "settings"].forEach(v => {
       const btn = document.getElementById("nav-" + v);
       if (btn) btn.className = (currentView === v) ? "px-3 py-1.5 rounded bg-teal-500 text-slate-950 font-bold shadow" : "px-3 py-1.5 rounded bg-slate-700 hover:bg-slate-600 transition font-medium";
@@ -3385,6 +3318,12 @@
     updateNavHighlight();
     const root = document.getElementById("app-root");
     if (!root || !state) return;
+    if (!isPageAuthenticated()) {
+      root.innerHTML = "";
+      root.style.display = "none";
+      return;
+    }
+    root.style.display = "block";
 
     if (currentView === "tv") root.innerHTML = renderTvView();
     else if (currentView === "admin") root.innerHTML = renderAdminView();
